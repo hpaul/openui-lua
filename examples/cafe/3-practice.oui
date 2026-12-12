@@ -1,0 +1,7 @@
+root = Card([head, gaps])
+head = CardHeader("Practice", "Step 3 of 4: from memory")
+gaps = Form("gaps", Buttons([Button("Check", Action([@ToAssistant("Check my gaps")]), "primary")]), [FormControl("___ um café, por favor.", g1), FormControl("A ___, por favor.  (the bill)", g2), FormControl("Which one sounds polite?", polite), FormControl("Which words did you know already?", known)])
+g1 = Input("g1", "the missing word")
+g2 = Input("g2", "the missing word")
+polite = RadioGroup("polite", [RadioItem("Quero um café.", "", "a"), RadioItem("Queria um café, por favor.", "", "b")])
+known = CheckBoxGroup("known", [CheckBoxItem("um café", "", "cafe"), CheckBoxItem("pastel de nata", "", "nata"), CheckBoxItem("a conta", "", "conta")])

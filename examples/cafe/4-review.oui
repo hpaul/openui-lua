@@ -1,0 +1,6 @@
+root = Card([head, result, week, again, more])
+head = CardHeader("Review", "Step 4 of 4")
+result = Callout("success", "3 of 3 right", "You remembered queria, por favor and a conta.")
+week = BarChart(["Mon", "Tue", "Wed", "Thu", "Fri"], [Series("Words remembered", [4, 6, 5, 9, 11])], "grouped", "", "words")
+again = TagBlock(["pastel de nata", "a conta"])
+more = FollowUpBlock([FollowUpItem("Order for two people"), FollowUpItem("Ask what they recommend")])

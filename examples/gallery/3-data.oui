@@ -1,0 +1,7 @@
+root = Card([head, table, chart, nested, more, next])
+head = CardHeader("Data", "Gallery, page 3 of 8")
+table = Table([Col("Walk", ["Pico Ruivo", "Levada do Rei", "São Lourenço"]), Col("Km", [5.6, 5.3, 8]), Col("Level", ["hard", "easy", "medium"])])
+chart = BarChart(["Mon", "Tue", "Wed", "Thu"], [Series("Booked", [8, 12, 6, 14]), Series("Free", [4, 2, 6, 1])], "grouped", "", "seats")
+nested = Card([CardHeader("A Card inside", "with its own frame"), TextContent("Cards nest, and each gets a hand-drawn frame.")])
+more = FollowUpBlock([FollowUpItem("FollowUpBlock: a suggested question"), FollowUpItem("and another one")])
+next = Buttons([Button("Next page", Action([@ToAssistant("next")]), "secondary")])

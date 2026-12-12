@@ -1,0 +1,6 @@
+root = Card([head, list, tabs, sections, next])
+head = CardHeader("Lists and sections", "Gallery, page 5 of 8")
+list = ListBlock([ListItem("Pico Ruivo", "5.6 km, hard", null, "Book", Action([@ToAssistant("next")])), ListItem("Levada do Rei", "5.3 km, easy"), ListItem("São Lourenço", "8 km, medium")], "number")
+tabs = Tabs([TabItem("a", "Morning", [TextContent("Tabs: only the open tab's content shows. Tap a name to open it.")]), TabItem("b", "Afternoon", [TextContent("The afternoon tab.")]), TabItem("c", "Evening", [TextContent("The evening tab.")])])
+sections = Accordion([AccordionItem("a", "Accordion: all open on paper", [TextContent("Paper does not fold, so every section shows.")]), AccordionItem("b", "SectionBlock looks the same", [TextContent("A title with a short rule, then its content.")])])
+next = Buttons([Button("Next page", Action([@ToAssistant("next")]), "secondary")])

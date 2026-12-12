@@ -1,0 +1,4 @@
+# Digest of the e-ink layout of every example (tests/eink_digest.lua). It is the
+# same on every Lua. Change it only together with a change that is meant to
+# alter the drawing.
+2050637574

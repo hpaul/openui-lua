@@ -1,0 +1,7 @@
+root = Card([head, yours, local, why, words, next])
+head = CardHeader("Compare", "Step 2 of 4")
+yours = TextCallout("warning", "You wrote", "Quero um café e um pastel.")
+local = TextCallout("success", "A local would say", "Queria um café e um pastel de nata, por favor.")
+why = Callout("info", "Why queria?", "Quero means I want. Queria means I would like, which sounds polite. Add por favor at the end.")
+words = Table([Col("Portuguese", ["um café", "um pastel de nata", "por favor", "a conta"]), Col("English", ["an espresso", "a custard tart", "please", "the bill"])])
+next = Buttons([Button("Practice", Action([@ToAssistant("Next: practice")]), "primary")])

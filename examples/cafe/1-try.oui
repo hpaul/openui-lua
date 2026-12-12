@@ -1,0 +1,7 @@
+root = Card([head, plan, task, try])
+head = CardHeader("At the café", "Portuguese, lesson 1")
+plan = Steps([StepsItem("Try", "Order before you learn"), StepsItem("Compare", "See what a local says"), StepsItem("Practice", "Fill the gaps from memory"), StepsItem("Review", "Come back tomorrow")])
+task = Callout("info", "Your task", "You are at a café in Funchal. Order an espresso and a custard tart. Guess if you don't know.")
+try = Form("try", Buttons([Button("Check", Action([@ToAssistant("Check my order")]), "primary")]), [FormControl("Write your order", order), FormControl("How sure are you?", sure)])
+order = TextArea("order", "Write here with the pen", 2)
+sure = Slider("sure", "discrete", 1, 5, 1, [3])

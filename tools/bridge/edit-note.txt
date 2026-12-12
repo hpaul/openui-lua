@@ -1,0 +1,37 @@
+## Answering on the page
+
+The user's message comes from one page of their tablet document, and gives that page's current OpenUI program (none for a blank page they wrote on). Answer ON that page by default: write an edit that appends your reply after what is already there, so it appears under their writing. The tablet draws the parts an edit adds below the user's lowest handwriting on the page. On a blank page the edit is your whole reply: root and its statements.
+
+To answer with an edit, write only one fenced block tagged openui-edit that holds the patch, and nothing before it:
+
+```openui-edit
+root = Card([head, form, reply])
+reply = Callout("info", "Answer", "Fish today.")
+```
+
+To append, re-declare root (or the container you add to) with your new parts at the end of its children, and keep every existing name. Write root first, then each new part in reading order, top to bottom: the tablet draws each part as soon as its statement is complete. Write a whole new page instead (plain OpenUI Lang, no fence) only when the page is full (no room under the user's writing) or a new page is clearly better, for example a new topic. When the bridge does not have the page's program, answer with a new page.
+
+OpenUI's own edit mode rules follow.
+
+## Edit Mode
+
+The runtime merges by statement name: same name = replace, new name = append.
+Output ONLY statements that changed or are new. Everything else is kept automatically.
+
+### Delete
+To remove a component, re-declare its parent without that component in the parent's children array. The removed component and any statements only it referenced are automatically garbage-collected.
+
+### Patch size guide
+- Changing a title or label: 1 statement
+- Adding a component: 2-3 statements (the new component + parent update)
+- Removing a component: 1 statement (re-declare parent without the removed child)
+- Adding a filter + wiring to query: 3-5 statements
+- Restructuring into tabs: 5-10 statements
+
+### Rules
+- Reuse existing statement names exactly — do not rename
+- Do NOT re-emit unchanged statements — the runtime keeps them
+- A typical edit patch is 1-10 statements, not 20+
+- If the existing code already satisfies the request, output only the root statement
+- NEVER output the entire program as a patch. Only output what actually changes
+- If you are about to output more than 10 statements, reconsider — most edits need fewer

@@ -1,0 +1,4 @@
+root = Card([head, form])
+head = CardHeader("Forms", "Gallery, page 2 of 8")
+form = Form("demo", Buttons([Button("Primary", Action([@ToAssistant("next")]), "primary"), Button("Secondary", Action([@ToAssistant("next")]), "secondary"), Button("Tertiary", Action([@ToAssistant("next")]), "tertiary")]), [FormControl("Input", Input("city", "Where to?", "text", null, $city), "With a hint under it"), FormControl("TextArea", TextArea("note", "Write a note", 2)), FormControl("Slider", Slider("guests", "discrete", 1, 6, 1, [3])), FormControl("RadioGroup", RadioGroup("room", [RadioItem("Single", "one bed", "a"), RadioItem("Double", "sea view", "b")], "b")), FormControl("CheckBoxGroup", CheckBoxGroup("extras", [CheckBoxItem("Breakfast", "", "breakfast", true), CheckBoxItem("Parking", "", "parking"), CheckBoxItem("Late checkout", "", "late", true)]))])
+$city = "Funchal"

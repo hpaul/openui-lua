@@ -1,0 +1,8 @@
+root = Stack([intro, row1, row2])
+intro = Text("Four hotels near the sea, 12 to 14 December, for two.")
+row1 = Stack([lido, rosas], "row")
+row2 = Stack([farol, vista], "row")
+lido = Card("Casa do Lido", [Text("€96 a night"), Text("Pool, 3 min to the sea"), Tag("Free cancel", "green"), Button("Choose", Action([@ToAssistant("Book Casa do Lido")]), "primary")])
+rosas = Card("Quinta das Rosas", [Text("€118 a night"), Text("Garden, sea view"), Tag("2 rooms left", "gray"), Button("Choose", Action([@ToAssistant("Book Quinta das Rosas")]), "secondary")])
+farol = Card("Hotel do Farol", [Text("€84 a night"), Text("Old town, 8 min walk"), Tag("No parking", "red"), Button("Choose", Action([@ToAssistant("Book Hotel do Farol")]), "secondary")])
+vista = Card("Vista Atlântica", [Text("€132 a night"), Text("Balcony over the bay"), Tag("Breakfast in", "green"), Button("Choose", Action([@ToAssistant("Book Vista Atlântica")]), "secondary")])

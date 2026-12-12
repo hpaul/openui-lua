@@ -1,0 +1,5 @@
+root = Card([head, form, next])
+head = CardHeader("More forms", "Gallery, page 4 of 8")
+form = Form("more", Buttons([Button("Send", Action([@ToAssistant("next")]), "primary")]), [FormControl("Select", Select("walk", [SelectItem("ruivo", "Pico Ruivo"), SelectItem("rei", "Levada do Rei"), SelectItem("lourenco", "São Lourenço")], "Pick a walk", null, $walk)), FormControl("SwitchGroup", SwitchGroup("opts", [SwitchItem("Pickup at the hotel", "", "pickup", true), SwitchItem("Lunch box", "", "lunch")])), FormControl("DatePicker", DatePicker("day")), FormControl("DatePicker, range", DatePicker("stay", "range"))])
+next = Label("Label: a plain caption under the form")
+$walk = "rei"

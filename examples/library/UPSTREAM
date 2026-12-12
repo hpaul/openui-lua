@@ -1,0 +1,7 @@
+openui-chat.json is an unchanged copy of OpenUI's generated chat component
+library (the official React UI library as a JSON spec).
+
+Source: https://github.com/thesysdev/openui
+Path:   docs/generated/chat-system-prompt.spec.json
+Commit: d347e541969ff2757e9f699977e5177bbfa3eb97
+License: MIT, see LICENSE in this folder.

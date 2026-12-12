@@ -1,0 +1,6 @@
+root = Card([head, image, block, carousel, gallery])
+head = CardHeader("Images", "Gallery, page 8 of 8")
+image = Image("Image: Pico Ruivo at sunrise", "https://example.com/ruivo.jpg")
+block = ImageBlock("https://example.com/rei.jpg", "ImageBlock: the Levada do Rei path")
+carousel = Carousel([[TextContent("Carousel slide 1 of 2: tap the arrows to turn")], [TextContent("Carousel slide 2 of 2")]])
+gallery = ImageGallery([{src: "https://example.com/a.jpg", alt: "Pico Ruivo", details: "sunrise"}, {src: "https://example.com/b.jpg", alt: "Levada do Rei", details: "the path"}, {src: "https://example.com/c.jpg", alt: "São Lourenço", details: "the cape"}])

@@ -1,0 +1,10 @@
+root = Stack([title, intro, trip, booking, summary])
+title = Text("Pico Ruivo sunrise", "heading")
+intro = Text("Saturday, 2 people. Shuttle from Funchal.")
+trip = Card("Early shuttle", [Text("Pickup 05:15 at your door"), Text("At the top for sunrise 07:52"), Tag("2 seats left", "green")])
+booking = Form("booking", [name, people, book])
+name = Input("name", "Your name", null, {required: true})
+people = Input("people", "People", $people)
+book = Button("Book", Action([@ToAssistant("Book the early shuttle")]), "primary")
+summary = Text("Booking for " + $people + " people")
+$people = "2"

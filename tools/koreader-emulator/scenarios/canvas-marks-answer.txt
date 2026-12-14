@@ -1,0 +1,8 @@
+```openui-marks
+{"kind":"wave","target":"w1"}
+{"kind":"note","target":"w1","text":"The"}
+{"kind":"circle","target":"w2"}
+```
+root = Card([head, t])
+head = CardHeader("The cat", "Spelling")
+t = TextContent("Teh is spelled The: the h comes before the e.")

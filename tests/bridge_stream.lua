@@ -113,7 +113,7 @@ end
 
 -- decoder: the examples, whole and cut everywhere ------------------------------------
 
-local examples = { "examples/cafe/1-try.oui", "examples/hotels.oui", "examples/trip.oui" }
+local examples = { "tests/fixtures/pages/cafe/1-try.oui", "tests/fixtures/pages/hotels.oui", "tests/fixtures/pages/trip.oui" }
 for _, rel in ipairs(examples) do
   local text = read(ROOT .. "/" .. rel)
   -- Pieces of 6 bytes, as the fake bridge sends them (bytes here, so some cut

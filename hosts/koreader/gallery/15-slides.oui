@@ -1,0 +1,4 @@
+root = Card([head, carousel, gallery])
+head = CardHeader("Carousel and image gallery", "Gallery, page 15 of 15")
+carousel = Carousel([[TextContent("Carousel slide 1 of 2: tap the arrows to turn")], [TextContent("Carousel slide 2 of 2")]])
+gallery = ImageGallery([{src: "https://example.com/a.jpg", alt: "Pico Ruivo", details: "sunrise"}, {src: "https://example.com/b.jpg", alt: "Levada do Rei", details: "the path"}, {src: "https://example.com/c.jpg", alt: "São Lourenço", details: "the cape"}])

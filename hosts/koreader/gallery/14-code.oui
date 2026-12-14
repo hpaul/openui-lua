@@ -1,0 +1,5 @@
+root = Card([head, code, image, block])
+head = CardHeader("Code and images", "Gallery, page 14 of 15")
+code = CodeBlock("lua", "local openui = require(\"openui\")\nlocal s = openui.session{ library = lib }")
+image = Image("Image: Pico Ruivo at sunrise", "https://example.com/ruivo.jpg")
+block = ImageBlock("https://example.com/rei.jpg", "ImageBlock: the Levada do Rei path")

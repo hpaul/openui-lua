@@ -1,0 +1,21 @@
+{
+  "//": "Type-checks the demo tools with the bridge's TypeScript and @types/node: tools/bridge/node_modules/.bin/tsc -p tools/kobo/demo",
+  "compilerOptions": {
+    "target": "esnext",
+    "module": "nodenext",
+    "moduleResolution": "nodenext",
+    "lib": ["esnext"],
+    "types": ["node"],
+    "typeRoots": ["../../bridge/node_modules/@types"],
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": true,
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "erasableSyntaxOnly": true,
+    "verbatimModuleSyntax": true,
+    "isolatedModules": true,
+    "skipLibCheck": true
+  },
+  "include": ["*.mts"]
+}

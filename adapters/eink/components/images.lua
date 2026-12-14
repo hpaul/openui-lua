@@ -1,8 +1,9 @@
 --[[
 Images of the e-ink layout: Image, ImageBlock and ImageGallery.
 
-Each handler is function(page, node, x, y, w, key) -> height; see
-adapters/eink/layout.lua for the page, its items and the streaming rules.
+An image draws itself inside the width Clay gives it (a measured leaf,
+adapters/eink/box.lua): the handlers below are the drawing code the
+adapter always had, function(page, node, x, y, w, key) -> height.
 Pure Lua: no host calls, no globals.
 ]]
 
@@ -14,7 +15,7 @@ local D = require("eink.draw")
 local str, filled, wrap, seed, strokes = D.str, D.filled, D.wrap, D.seed, D.strokes
 local text_line, lh = D.text_line, D.lh
 
-local H = {}
+local V = {} -- the drawing handlers: function(page, node, x, y, w, key) -> height
 
 --- An image the host can show (env.can_image), in a fine hand frame; if it
 --- cannot, the frame holds a hand cross and the description instead.
@@ -47,17 +48,17 @@ local function image_size(page, w)
   return iw, math.floor(iw * 2 / 3)
 end
 
-function H.Image(page, node, x, y, w, key)
+function V.Image(page, node, x, y, w, key)
   local iw, ih = image_size(page, w)
   local ops = {}
   picture(page, ops, x, y, iw, ih, str(node.props.src), filled(node.props.alt), key)
   page:add(node, x, y, iw, ih, ops)
   return ih
 end
-H.ImageBlock = H.Image
+V.ImageBlock = V.Image
 
 --- Thumbnails in rows of up to three, each with its caption under it.
-function H.ImageGallery(page, node, x, y, w, key)
+function V.ImageGallery(page, node, x, y, w, key)
   local imgs = node.props.images
   if not js.is_array(imgs) or #imgs == 0 then return 0 end
   local cols = math.min(3, #imgs)
@@ -82,6 +83,22 @@ function H.ImageGallery(page, node, x, y, w, key)
   h = h - gap
   page:add(node, x, y, w, h, ops)
   return h
+end
+
+-- Each one is a measured leaf: Clay gives the width, the handler the height
+-- and the drawing (adapters/eink/box.lua, Decl:measured).
+local H = {}
+for name, fn in pairs(V) do
+  H[name] = {
+    declare = function(c, node, key)
+      local w = c:w()
+      if w[1] == "fit" then w = { "grow" } end
+      return c:measured(node, key, fn, { w = w })
+    end,
+    paint = function(p, node, key) p:measured(node, key, fn) end,
+    intrinsic = function(c, node) if node.type == "ImageGallery" then return c.env.width end return math.floor(560 * (c.env.scale or 1) / 0.6) end,
+    wide = true,
+  }
 end
 
 return H

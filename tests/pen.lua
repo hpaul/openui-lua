@@ -621,7 +621,7 @@ end
 -- Removing on a laid-out page ---------------------------------------------------
 do
   local s = openui.session{ library = CHAT }
-  s:update(harness.read(harness.ROOT .. "/examples/cafe/1-try.oui"), false)
+  s:update(harness.read(harness.ROOT .. "/tests/fixtures/pages/cafe/1-try.oui"), false)
   local env = {
     x = 48, y = 120, width = 1168,
     text_width = function(t, role) return #t * T.type[role].size * 0.5 end,

@@ -19,6 +19,17 @@ harness.ROOT = harness.TESTS .. "/.."
 harness.FIXTURES = harness.TESTS .. "/fixtures/openui-1.0"
 package.path = harness.ROOT .. "/core/?.lua;" .. harness.ROOT .. "/core/?/init.lua;" .. package.path
 
+-- The Clay layout module (tools/clay/build.sh mac) built for this runtime:
+-- build/clay/luajit for LuaJIT, build/clay/lua for Lua 5.5, build/clay/lua54
+-- for Lua 5.4 (tools/clay/build.sh lua54). Another Lua gets
+-- none (a module built for another Lua must never be loaded), and the e-ink
+-- layout then draws error cards (adapters/eink/clay.lua).
+harness.CLAY_BUILD = jit and "luajit" or (_VERSION == "Lua 5.5" and "lua")
+  or (_VERSION == "Lua 5.4" and "lua54") or nil
+if harness.CLAY_BUILD then
+  package.cpath = harness.ROOT .. "/build/clay/" .. harness.CLAY_BUILD .. "/?.so;" .. package.cpath
+end
+
 local openui = require("openui")
 local js, json = openui.js, openui.json
 local null = js.null

@@ -28,7 +28,7 @@ export const DEFAULTS = {
   /** One answer page is a few hundred to a few thousand tokens; thinking counts too. */
   maxTokens: 16000,
   effort: "medium",
-  fakeFile: "examples/cafe/1-try.oui",
+  fakeFile: "tests/fixtures/pages/cafe/1-try.oui",
   /** Characters per second in fake mode. */
   fakeCps: 300,
   /** Characters per chunk in fake mode. */

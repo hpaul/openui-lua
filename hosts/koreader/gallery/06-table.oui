@@ -1,0 +1,4 @@
+root = Card([head, table, chart])
+head = CardHeader("Table and bar chart", "Gallery, page 6 of 15")
+table = Table([Col("Walk", ["Pico Ruivo", "Levada do Rei", "São Lourenço"]), Col("Km", [5.6, 5.3, 8]), Col("Level", ["hard", "easy", "medium"])])
+chart = BarChart(["Mon", "Tue", "Wed", "Thu"], [Series("Booked", [8, 12, 6, 14]), Series("Free", [4, 2, 6, 1])], "grouped", "", "seats")

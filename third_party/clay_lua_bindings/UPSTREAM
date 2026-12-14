@@ -1,0 +1,2 @@
+revolucas/clay_lua_bindings 3a7901f (2026-11-06), https://github.com/revolucas/clay_lua_bindings
+Vendored unchanged: clay_lua_bindings.c, LICENSE (MIT). It includes "../clay/clay.h". Re-pin together with ../clay.

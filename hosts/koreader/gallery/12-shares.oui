@@ -1,0 +1,6 @@
+root = Card([head, pie, slice, radial, stacked])
+head = CardHeader("Shares", "Gallery, page 12 of 15")
+pie = PieChart(["Walks", "Transfers", "Boats"], [55, 30, 15])
+slice = Slice("Slice: one share on its own", 40)
+radial = RadialChart(["Done", "To do"], [7, 3])
+stacked = SingleStackedBarChart(["Booked", "Held", "Free"], [12, 3, 5])

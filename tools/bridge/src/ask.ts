@@ -39,12 +39,21 @@
 // statement is complete. An edit that grows past MAX_PAGE_CHARS, or a turn
 // that fails or is cancelled after the edit started, ends the edit with what
 // was written; the tablet merges what it got.
+//
+// On the canvas (phase P6) Claude may also mark the user's writing: fenced
+// blocks tagged openui-marks (marks.ts), before or after its answer, or
+// alone. MarksSplitter takes them out of the answer as it streams; each block
+// is a marks op on the asked card (tablet.ts, openOp), streamed line by line,
+// and the rest is the page or the edit as before. An answer that is only
+// marks is a whole answer too; the reply then says "edit <page id>" (the
+// asked card), as for an edit.
 
 import { NO_SOURCE } from "./config.ts";
 import type { KoboAction, KoboAsk } from "./kobo.ts";
+import { MARKS_FENCE, MarksSplitter, MAX_MARKS } from "./marks.ts";
 import { MAX_PAGE_CHARS } from "./mcp.ts";
 import { seconds, statsLine, type ReplySource } from "./reply.ts";
-import type { LiveEdit, LivePage, PageRecord, Tablet } from "./tablet.ts";
+import type { LiveEdit, LiveOp, LivePage, PageRecord, Tablet } from "./tablet.ts";
 
 /** Who the answer pages are from, in the page history and the event log. */
 export const ASK_BY = "claude ask";
@@ -138,7 +147,13 @@ export class Asker {
     /** "page" or "edit" once the start of the answer tells; its text until then. */
     let mode: "page" | "edit" | undefined;
     let head = "";
-    const begun = () => live !== undefined || edit !== undefined;
+    /** Claude's marks (openui-marks blocks): the one being written, how many lines so far, and all of them. */
+    let marks: LiveOp | undefined;
+    let marksSent = 0;
+    let marksText = "";
+    let marksBegun = false;
+    const canMarks = report.canvas === true && this.tablet.can.has("marks");
+    const begun = () => live !== undefined || edit !== undefined || marksBegun;
     const onClient = () => {
       if (!begun()) {
         why = "the tablet dropped the request";
@@ -188,9 +203,39 @@ export class Asker {
       client.removeEventListener("abort", onClient);
       started({ id: ask.page, how: "edit" });
     };
+    /** The answer with its marks blocks in front, as the conversation remembers it. */
+    const withMarks = (text: string) => (marksText === "" ? text : `${MARKS_FENCE}\n${marksText}\`\`\`\n${text}`);
+    const split = new MarksSplitter({
+      text: (t) => writeRest(t),
+      open: () => {
+        // Only a canvas tablet of phase P6 draws marks; anywhere else the block is dropped.
+        if (!canMarks || !this.tablet.record(ask.page)) return;
+        marks = this.tablet.openOp("marks", ask.page, ASK_BY, true, stop);
+        if (!begun()) {
+          marksBegun = true;
+          firstMs ??= performance.now() - t0;
+          client.removeEventListener("abort", onClient);
+          started({ id: ask.page, how: "edit" });
+        }
+      },
+      line: (l) => {
+        if (!marks || marksSent >= MAX_MARKS) return;
+        marksSent += 1;
+        marks.append(`${l}\n`);
+        marksText += `${l}\n`;
+      },
+      close: () => {
+        marks?.end();
+        marks = undefined;
+      },
+    });
     const write = (text: string) => {
       if (text === "" || ctl.signal.aborted) return;
       bytes += Buffer.byteLength(text);
+      split.write(text);
+    };
+    const writeRest = (text: string) => {
+      if (text === "" || ctl.signal.aborted) return;
       if (mode === undefined) {
         head += text;
         const t = head.trimStart();
@@ -214,6 +259,7 @@ export class Asker {
         const total = performance.now() - t0;
         // A source that finished after all although the turn was stopped: the stop wins (the catch below).
         if (ctl.signal.aborted) throw new Error("aborted");
+        split.end();
         if (mode === undefined && head.trim() !== "") {
           // A short answer that looked like the start of the fence: a page after all.
           mode = "page";
@@ -223,13 +269,29 @@ export class Asker {
         if (edit !== undefined) {
           edit.end();
           ask.done = true;
-          ask.answerText = edit.edit.text;
+          ask.answerText = withMarks(edit.edit.text);
           this.log(`ask ${statsLine(stats)} first=${seconds(firstMs ?? 0)} total=${seconds(total)} bytes=${bytes} edit=${edit.edit.id}`);
           this.tablet.opts.log.write("answer", {
             page: ask.page,
             edit: edit.edit.id,
             to: ask.page,
             chars: edit.edit.text.length,
+            first_s: Number(((firstMs ?? 0) / 1000).toFixed(1)),
+            s: Number((total / 1000).toFixed(1)),
+            model: stats.model,
+          });
+          return;
+        }
+        if (live === undefined && marksBegun) {
+          // Only marks: a whole answer.
+          ask.done = true;
+          ask.answer = ask.page;
+          ask.answerText = withMarks("");
+          this.log(`ask ${statsLine(stats)} first=${seconds(firstMs ?? 0)} total=${seconds(total)} bytes=${bytes} marks=${marksSent}`);
+          this.tablet.opts.log.write("answer", {
+            page: ask.page,
+            to: ask.page,
+            marks: marksSent,
             first_s: Number(((firstMs ?? 0) / 1000).toFixed(1)),
             s: Number((total / 1000).toFixed(1)),
             model: stats.model,
@@ -244,7 +306,7 @@ export class Asker {
         }
         live.end();
         ask.done = true;
-        ask.answerText = live.page.text;
+        ask.answerText = withMarks(live.page.text);
         this.log(`ask ${statsLine(stats)} first=${seconds(firstMs ?? 0)} total=${seconds(total)} bytes=${bytes}`);
         this.tablet.opts.log.write("answer", {
           page: live.page.id,
@@ -258,9 +320,13 @@ export class Asker {
       .catch((err: unknown) => {
         const total = seconds(performance.now() - t0);
         const message = ctl.signal.aborted ? `cancelled: ${why || "aborted"}` : err instanceof Error ? err.message : String(err);
-        // What was written stays: a live page ends there, and the tablet merges the edit it got.
+        // What was written stays: text the marks splitter still holds goes out first (a line that could have
+        // been a fence, a mark line without its newline), then a live page ends there, and the tablet merges the
+        // edit it got.
+        split.end();
         live?.end();
         edit?.end();
+        marks?.end();
         if (!begun()) {
           // The route logs the error it answers; a cancelled ask has nobody to answer.
           if (ctl.signal.aborted) this.log(`ask ${message} after ${total}`);

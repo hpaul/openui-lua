@@ -1,6 +1,6 @@
 --[[
-How the remote example's paper answers the user's writing, as pure
-functions the demo (tools/koreader-emulator/demo/hand.lua) drives:
+How the paper app's paper answers the user's writing, as pure
+functions the paper app drives (hosts/koreader/asker.lua, paper_app.lua):
 
     local paper = require("koreader.paper")
 

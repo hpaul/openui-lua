@@ -4,8 +4,9 @@ tell series apart): BarChart, HorizontalBarChart, RadarChart, PieChart,
 RadialChart, Slice, SingleStackedBarChart, LineChart, AreaChart and
 ScatterChart.
 
-Each handler is function(page, node, x, y, w, key) -> height; see
-adapters/eink/layout.lua for the page, its items and the streaming rules.
+A chart draws itself inside the width Clay gives it (a measured leaf,
+adapters/eink/box.lua): the handlers below are the drawing code the
+adapter always had, function(page, node, x, y, w, key) -> height.
 Pure Lua: no host calls, no globals.
 ]]
 
@@ -17,7 +18,7 @@ local D = require("eink.draw")
 local str, filled, strings, seed, strokes = D.str, D.filled, D.strings, D.seed, D.strokes
 local text_line, centred, lh, number, clamp = D.text_line, D.centred, D.lh, D.number, D.clamp
 
-local H = {}
+local V = {} -- the drawing handlers: function(page, node, x, y, w, key) -> height
 
 --- Fills that tell series apart without colour, in a fixed order:
 --- diagonal, cross-hatched, the other diagonal, empty, then dense diagonal.
@@ -46,7 +47,7 @@ end
 --- Bars with hand axes and hatching instead of fill. Bar tops are exact
 --- (data must not move); each series has its own hatch angle. A value below
 --- zero draws no bar.
-function H.BarChart(page, node, x, y, w, key)
+function V.BarChart(page, node, x, y, w, key)
   local labels = js.is_array(node.props.labels) and node.props.labels or {}
   local series = {}
   for _, c in ipairs(node.children) do
@@ -197,7 +198,7 @@ local function series_of(node)
   return out
 end
 
-function H.HorizontalBarChart(page, node, x, y, w, key)
+function V.HorizontalBarChart(page, node, x, y, w, key)
   local labels, groups = strings(node.props.labels), series_of(node)
   if #labels == 0 or #groups == 0 then return 0 end
   local ops = {}
@@ -229,12 +230,12 @@ local function shares(page, node, x, y, w, key)
   page:add(node, x, y, w, h, ops)
   return h
 end
-H.PieChart = shares
-H.RadialChart = shares
+V.PieChart = shares
+V.RadialChart = shares
 
 --- A lone slice (no component accepts Slice as a child, but if one comes):
 --- its name and value as a single hatched bar.
-function H.Slice(page, node, x, y, w, key)
+function V.Slice(page, node, x, y, w, key)
   local ops = {}
   local h = hbars(page, ops, x, y, w, { str(node.props.category) or "" },
     { { name = "", values = { number(node.props.value, 0) } } }, key, false)
@@ -245,7 +246,7 @@ end
 --- One bar split into parts, each with its own fill and its share written
 --- inside it (on a patch of paper); a key underneath names each fill. A
 --- part below zero has no share.
-function H.SingleStackedBarChart(page, node, x, y, w, key)
+function V.SingleStackedBarChart(page, node, x, y, w, key)
   local labels, values = strings(node.props.labels), numbers(node.props.values)
   if #labels == 0 then return 0 end
   for i, v in ipairs(values) do
@@ -284,7 +285,7 @@ function H.SingleStackedBarChart(page, node, x, y, w, key)
 end
 
 --- Radar values compare series per label: drawn as grouped horizontal bars.
-H.RadarChart = H.HorizontalBarChart
+V.RadarChart = V.HorizontalBarChart
 
 --- A point marker that tells series apart without colour: a dot, a cross or
 --- a ring, by series number `i`; `s` is its seed.
@@ -374,10 +375,10 @@ local function lines_chart(page, node, x, y, w, key, area)
   return h
 end
 
-function H.LineChart(page, node, x, y, w, key) return lines_chart(page, node, x, y, w, key, false) end
-function H.AreaChart(page, node, x, y, w, key) return lines_chart(page, node, x, y, w, key, true) end
+function V.LineChart(page, node, x, y, w, key) return lines_chart(page, node, x, y, w, key, false) end
+function V.AreaChart(page, node, x, y, w, key) return lines_chart(page, node, x, y, w, key, true) end
 
-function H.ScatterChart(page, node, x, y, w, key)
+function V.ScatterChart(page, node, x, y, w, key)
   local sets = {}
   local xmin, xmax, ymin, ymax
   for _, c in ipairs(node.children) do
@@ -426,6 +427,22 @@ function H.ScatterChart(page, node, x, y, w, key)
     function(cx, cy, r, i) return marker(cx, cy, r, i, seed(key, "ptkey", i)) end)
   page:add(node, x, y, w, h, ops)
   return h
+end
+
+-- Each one is a measured leaf: Clay gives the width, the handler the height
+-- and the drawing (adapters/eink/box.lua, Decl:measured).
+local H = {}
+for name, fn in pairs(V) do
+  H[name] = {
+    declare = function(c, node, key)
+      local w = c:w()
+      if w[1] == "fit" then w = { "grow" } end
+      return c:measured(node, key, fn, { w = w })
+    end,
+    paint = function(p, node, key) p:measured(node, key, fn) end,
+    intrinsic = function(c) return c.env.width end,
+    wide = true,
+  }
 end
 
 return H

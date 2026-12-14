@@ -1,5 +1,6 @@
 local _ = require("gettext")
 return {
-  fullname = _("OpenUI demo"),
-  description = _([[Shows OpenUI answers drawn by hand: a gallery of every component, a café lesson, hotels and a trip form.]]),
+  fullname = _("OpenUI"),
+  description = _([[OpenUI answers drawn by hand on paper: pages from Claude or an agent through the OpenUI bridge, that you write on with the pen.]]),
+  version = "0.2.0",
 }

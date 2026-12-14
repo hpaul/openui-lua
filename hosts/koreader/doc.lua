@@ -1,9 +1,10 @@
 --[[
-The document of the remote example, kept like a notebook: every page Claude
-sends is added at the end, the user adds blank pages of their own, and each
-page keeps what the user did on it (free ink, handwriting in fields, removed
-components, pressed buttons, form state). It is saved to files on every
-change (debounced) and read again when the demo opens.
+The document of the paper app (hosts/koreader/paper_app.lua), kept like a
+notebook: every page Claude sends is added at the end, the user adds blank
+pages of their own, and each page keeps what the user did on it (free ink,
+handwriting in fields, removed components, pressed buttons, form state). It
+is saved to files on every change (debounced) and read again when the app
+opens.
 
     local doc = require("koreader.doc")
     local d = doc.new()                       -- an empty document
@@ -27,6 +28,7 @@ change (debounced) and read again when the demo opens.
     doc.load(dir, fs)            -- the document in `dir` (pages not read yet)
     doc.load_page(d, page, dir, fs) -- reads one page's file, once
     doc.save(d, dir, fs)         -- writes the changed pages and the index
+    doc.new(epoch, "canvas")     -- an empty canvas (layout "canvas", below)
     doc.archive(d, dir, fs, now) -- moves the document's files to
                                  -- dir/archive/<UTC time>/ and returns a new,
                                  -- empty document and what was moved
@@ -80,6 +82,15 @@ Files, in `dir` (KOReader's data dir .. "/openui-doc" on the device):
         "removed": [ { "path": "1", "name": "head", "type": "CardHeader" } ],
         "pressed": [ "3/2" ], "below": [ { "path": "3", "y": 940 } ], "state": { ... } }
 
+A canvas (hosts/koreader/canvas/, plan §1.4) is the same document with
+layout "canvas": its index is canvas.json (in its own folder, openui-canvas/),
+which adds "layout": "canvas", "cam": { "x", "y", "scale" } and per page
+the card's box: "x", "y", "w", "h", and when set "rot", "from" and "size"
+({ "w", "min_w", "max_w" }). They are read into d.cam and d.boxes[id] as
+plain numbers, unchecked (eink.canvas.scene cleans them). A canvas holds up
+to LIMITS.cards pages and refuses more instead of dropping the oldest. The
+paper document never writes these keys and ignores them when it reads.
+
 A stroke is one string of "x,y,w" points (whole pixels, w the ink width,
 0 for the default) separated by spaces: compact, and quick to read back.
     archive/<UTC time>/  an archived document: the same files, moved there
@@ -126,6 +137,7 @@ KOReader, and only when they are called.
 local json = require("openui.json")
 local js = require("openui.js")
 local pen = require("eink.pen")
+local marks = require("eink.canvas.marks")
 
 local floor, min = math.floor, math.min
 local concat, insert = table.concat, table.insert
@@ -135,10 +147,12 @@ local D = {}
 
 D.VERSION = 1
 D.INDEX = "doc.json"
+D.CANVAS_INDEX = "canvas.json"
 
 --- Limits on what one document holds and on the files read back.
 D.LIMITS = {
   pages = 200,                   -- pages in a document; a new page past this drops the oldest
+  cards = 2000,                  -- pages (cards) on a canvas; a new one past this is refused
   strokes = 2000,                -- free-ink strokes on one page
   points = pen.LIMITS.points,    -- points of one stroke
   page_points = 200000,          -- points on one page, free ink and fields together
@@ -154,7 +168,8 @@ D.LIMITS = {
   depth = 200,                   -- levels of a component path
   hidden = 20000,                -- nodes hidden by the removed components of one page
   page_bytes = 4 * 1024 * 1024,  -- largest page file read or written
-  index_bytes = 256 * 1024,      -- largest index file read or written
+  index_bytes = 256 * 1024,      -- largest index file read or written (a document)
+  canvas_index_bytes = 2 * 1024 * 1024, -- the same for a canvas (2000 cards with boxes)
 }
 
 D.ARCHIVE = "archive"  -- the folder, inside the document's, that keeps archived documents
@@ -190,11 +205,23 @@ end
 
 --- An empty document. `epoch` (a string of digits) keeps its file names apart
 --- from those of an earlier document in the same folder.
-function D.new(epoch)
+--- `layout` "canvas": an empty canvas (see "A canvas" at the top).
+function D.new(epoch, layout)
   epoch = tostring(epoch or os.time()):gsub("%D", "")
   if epoch == "" then epoch = "0" end
-  return { v = D.VERSION, epoch = epoch, seq = 0, current = 0, have = "", reset = "", pages = {}, dirty = true, trash = {} }
+  local d = { v = D.VERSION, epoch = epoch, seq = 0, current = 0, have = "", reset = "", pages = {}, dirty = true, trash = {} }
+  if layout == "canvas" then
+    d.layout, d.boxes = "canvas", {}
+  end
+  return d
 end
+
+--- The index file's name and size limit of document d.
+local function index_of(d)
+  if d and d.layout == "canvas" then return D.CANVAS_INDEX, L.canvas_index_bytes end
+  return D.INDEX, L.index_bytes
+end
+D.index_of = index_of
 
 local function new_page(d, id, kind, answer)
   d.seq = d.seq + 1
@@ -219,7 +246,11 @@ function D.add(d, spec)
   local at = #d.pages + 1
   if num(spec.after) and spec.after >= 0 and spec.after < #d.pages then at = floor(spec.after) + 1 end
   local dropped
-  if #d.pages >= L.pages then
+  if d.layout == "canvas" and #d.pages >= L.cards then
+    d.seq = d.seq - 1
+    return nil, "the canvas is full"
+  end
+  if d.layout ~= "canvas" and #d.pages >= L.pages then
     dropped = table.remove(d.pages, 1)
     d.trash[#d.trash + 1] = dropped.file
     if d.current > 1 then d.current = d.current - 1 end
@@ -560,6 +591,11 @@ function D.encode_page(page)
     v = D.VERSION, id = page.id, kind = page.kind, done = page.done == true, text = text,
     ink = ink, fields = fields, removed = removed, pressed = pressed, below = #below > 0 and below or nil,
     state = page.state,
+    -- The canvas (phase P6): Claude's marks on the ink, the tilt a model asked for (the card was
+    -- turned by it when placed), and whether writing was answered (it then takes no new writing).
+    marks = type(page.marks) == "table" and #page.marks > 0 and marks.encode(page.marks) or nil,
+    rot_hint = num(page.rot_hint) and page.rot_hint or nil,
+    answered = page.answered == true or nil,
   })
   if not ok then return nil, "could not encode the page: " .. tostring(out) end
   if #out > L.page_bytes then return nil, "the page file would be too large" end
@@ -615,6 +651,11 @@ function D.decode_page(text)
   end
   local state = js.get(v, "state")
   if js.is_object(state) then out.state = state end
+  local m = js.get(v, "marks")
+  if m ~= nil then out.marks = marks.decode(m) end
+  local rot = js.get(v, "rot_hint")
+  if num(rot) and math.abs(rot) <= 180 then out.rot_hint = rot end
+  if js.get(v, "answered") == true then out.answered = true end
   return out
 end
 
@@ -624,17 +665,48 @@ end
 
 local FILE = "^p%d+%-%d+%.json$"
 
+-- The canvas keys of one page's index entry (see "A canvas"): finite numbers only.
+local BOX_KEYS = { "x", "y", "w", "h", "rot" }
+local SIZE_KEYS = { "w", "min_w", "max_w" }
+
+local function box_entry(entry, b)
+  if type(b) ~= "table" then return end
+  for _, k in ipairs(BOX_KEYS) do
+    if num(b[k]) then entry[k] = b[k] end
+  end
+  if type(b.from) == "string" and #b.from <= L.id then entry.from = b.from end
+  if type(b.size) == "table" then
+    local size, any = {}, false
+    for _, k in ipairs(SIZE_KEYS) do
+      if num(b.size[k]) then size[k], any = b.size[k], true end
+    end
+    if any then entry.size = size end
+  end
+end
+
 function D.encode_index(d)
+  local canvas = d.layout == "canvas"
   local pages = js.array({})
   for _, p in ipairs(d.pages) do
-    pages[#pages + 1] = { id = p.id, kind = p.kind, file = p.file, answer = p.answer == true or nil, cont = p.cont }
+    local entry = { id = p.id, kind = p.kind, file = p.file, answer = p.answer == true or nil, cont = p.cont }
+    if canvas then box_entry(entry, d.boxes and d.boxes[p.id]) end
+    pages[#pages + 1] = entry
   end
-  local ok, out = pcall(json.encode, {
+  local top = {
     v = D.VERSION, epoch = d.epoch, seq = d.seq, current = d.current, have = d.have or "", reset = d.reset or "",
     pages = pages,
-  })
+  }
+  if canvas then
+    top.layout = "canvas"
+    local c = d.cam
+    if type(c) == "table" and num(c.x) and num(c.y) then
+      top.cam = { x = c.x, y = c.y, scale = num(c.scale) and c.scale or 1 }
+    end
+  end
+  local ok, out = pcall(json.encode, top)
   if not ok then return nil, "could not encode the index: " .. tostring(out) end
-  if #out > L.index_bytes then return nil, "the index would be too large" end
+  local _, max = index_of(d)
+  if #out > max then return nil, "the index would be too large" end
   return out
 end
 
@@ -642,12 +714,20 @@ end
 --- and a message.
 function D.decode_index(text)
   if type(text) ~= "string" then return nil, "no index" end
-  if #text > L.index_bytes then return nil, "the index is too large" end
+  if #text > L.canvas_index_bytes then return nil, "the index is too large" end
   local v, err = json.decode(text)
   if not js.is_object(v) then return nil, "the index is not a JSON object" .. (err and (": " .. err) or "") end
   local epoch = js.get(v, "epoch")
   if type(epoch) ~= "string" or not epoch:match("^%d+$") or #epoch > 20 then return nil, "the index has no epoch" end
-  local d = D.new(epoch)
+  local canvas = js.get(v, "layout") == "canvas"
+  if not canvas and #text > L.index_bytes then return nil, "the index is too large" end
+  local d = D.new(epoch, canvas and "canvas" or nil)
+  local cap = canvas and L.cards or L.pages
+  if canvas then
+    local c = js.get(v, "cam")
+    local x, y, s = field_of(c, "x"), field_of(c, "y"), field_of(c, "scale")
+    if num(x) and num(y) then d.cam = { x = x, y = y, scale = num(s) and s or 1 } end
+  end
   d.dirty = false
   local seq = js.get(v, "seq")
   d.seq = (num(seq) and seq >= 0 and seq < 1e9) and floor(seq) or 0
@@ -655,7 +735,7 @@ function D.decode_index(text)
   d.reset = short_string(js.get(v, "reset"), L.id) or ""
   local seen = {}
   for _, e in ipairs(list(js.get(v, "pages")) or {}) do
-    if #d.pages >= L.pages then break end
+    if #d.pages >= cap then break end
     local id = short_string(field_of(e, "id"), L.id)
     local kind = field_of(e, "kind")
     local file = field_of(e, "file")
@@ -667,6 +747,19 @@ function D.decode_index(text)
         answer = (kind == "claude" and field_of(e, "answer") == true) or nil,
         cont = short_string(field_of(e, "cont"), L.id),
       }
+      if canvas then
+        local b = {}
+        for _, k in ipairs(BOX_KEYS) do b[k] = field_of(e, k) end
+        b.from = field_of(e, "from")
+        local size = field_of(e, "size")
+        if size ~= nil then
+          b.size = {}
+          for _, k in ipairs(SIZE_KEYS) do b.size[k] = field_of(size, k) end
+        end
+        local entry = {}
+        box_entry(entry, b)
+        d.boxes[id] = entry
+      end
       -- File numbers above seq would be written over by the next pages.
       local n = tonumber(file:match("%-(%d+)%.json$"))
       if n and n > d.seq and n < 1e9 then d.seq = n end
@@ -686,17 +779,20 @@ local function join(dir, name) return dir .. "/" .. name end
 
 --- The document in `dir`: a new one when there is none, or when the index
 --- cannot be read (then the index is kept as doc.json.bad). Returns the
---- document and a message about what went wrong, if anything.
-function D.load(dir, fs)
-  local data, rerr = fs.read(join(dir, D.INDEX), L.index_bytes)
+--- document and a message about what went wrong, if anything. `layout`
+--- "canvas": the canvas in `dir` (canvas.json).
+function D.load(dir, fs, layout)
+  local name, max = index_of(layout == "canvas" and { layout = "canvas" } or nil)
+  local data, rerr = fs.read(join(dir, name), max)
   if not data then
     -- No index (a first start) gives no message; an index that cannot be read does.
-    return D.new(), rerr
+    return D.new(nil, layout), rerr
   end
   local d, err = D.decode_index(data)
-  if d then return d end
-  pcall(fs.rename, join(dir, D.INDEX), join(dir, D.INDEX .. ".bad"))
-  return D.new(), "the index was unreadable (" .. tostring(err) .. "), a new document starts"
+  if d and (d.layout == "canvas") == (layout == "canvas") then return d end
+  if d then err = layout == "canvas" and "it is not a canvas" or "it is a canvas" end
+  pcall(fs.rename, join(dir, name), join(dir, name .. ".bad"))
+  return D.new(nil, layout), "the index was unreadable (" .. tostring(err) .. "), a new document starts"
 end
 
 --- Reads page `page`'s file into it, once. A file that cannot be read
@@ -712,6 +808,7 @@ function D.load_page(_, page, dir, fs)
   page.text, page.done = p.text, p.done or page.kind == "blank"
   page.ink, page.fields, page.removed, page.pressed, page.state = p.ink, p.fields, p.removed, p.pressed, p.state
   page.below = p.below
+  page.marks, page.rot_hint, page.answered = p.marks, p.rot_hint, p.answered
   return true
 end
 
@@ -737,7 +834,7 @@ function D.save(d, dir, fs)
   if d.dirty then
     local text, err = D.encode_index(d)
     if text then
-      local ok, werr = fs.write(join(dir, D.INDEX), text)
+      local ok, werr = fs.write(join(dir, (index_of(d))), text)
       if ok then d.dirty = false else note(werr or "could not write the index") end
     else
       note(err)
@@ -761,7 +858,8 @@ function D.archive_name(now)
   return os.date("!%Y%m%dT%H%M%SZ", floor(tonumber(now) or os.time()))
 end
 
-local KEPT = { [D.INDEX] = true, [D.INDEX .. ".bad"] = true }
+local KEPT = { [D.INDEX] = true, [D.INDEX .. ".bad"] = true,
+  [D.CANVAS_INDEX] = true, [D.CANVAS_INDEX .. ".bad"] = true }
 
 --- Moves the document's files (the index first, then every page file: the
 --- document's, dropped ones, and any other page file left in `dir`) into
@@ -800,7 +898,7 @@ function D.archive(d, dir, fs, now)
       files[#files + 1] = f
     end
   end
-  add(D.INDEX)
+  add((index_of(d)))
   for _, p in ipairs(d.pages) do add(p.file) end
   for _, f in ipairs(d.trash) do add(f) end
   local okd, here = pcall(fs.list, dir)
@@ -814,7 +912,7 @@ function D.archive(d, dir, fs, now)
   end
   if moved == 0 and #d.pages > 0 then return nil, "could not move the document's files to " .. target end
 
-  local fresh = D.new(floor(tonumber(now) or os.time()))
+  local fresh = D.new(floor(tonumber(now) or os.time()), d.layout)
   fresh.have, fresh.reset = d.have or "", d.reset or ""
   local okc, all = pcall(fs.list, root)
   return fresh, { name = name, dir = target, pages = #d.pages, moved = moved,
@@ -890,7 +988,8 @@ Store.__index = Store
 --- Opens the document in opts.dir (default_dir()) and saves its changes:
 --- opts.fs (default D.fs()), opts.busy() (true while a save should wait,
 --- for example while the pen writes), opts.schedule / opts.unschedule
---- (default UIManager), opts.log(message).
+--- (default UIManager), opts.log(message), opts.layout ("canvas": a canvas,
+--- see "A canvas" at the top).
 function D.store(opts)
   opts = opts or {}
   local self = setmetatable({ opts = opts }, Store)
@@ -904,7 +1003,7 @@ function D.store(opts)
     self.unschedule = function(fn) UIManager:unschedule(fn) end
   end
   self.clock = opts.clock or os.time
-  local d, err = D.load(self.dir, self.fs)
+  local d, err = D.load(self.dir, self.fs, opts.layout)
   self.doc = d
   if err then self:log("document: " .. err) end
   self.save_fn = function() self:due() end

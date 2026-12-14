@@ -1,0 +1,8 @@
+root = Card([head, a1, a2, a3, a4, form])
+head = CardHeader("Yes, I am here", "Your answer, beside your writing")
+a1 = TextContent("I read what you wrote on the canvas.")
+a2 = TextContent("This answer streams in small pieces, so the card grows while Claude writes.")
+a3 = TextContent("When it is whole, the cards below it move down if it covers them.")
+a4 = TextContent("Write in the box below with the pen, then press Send.")
+form = Form("reply", Buttons([Button("Send", Action([@ToAssistant("Here is my reply")]), "primary")]), [FormControl("Your reply", note)])
+note = TextArea("note", "Write here with the pen", 2)

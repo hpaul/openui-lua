@@ -78,9 +78,17 @@ local function seed(key, role, i)
   return hand.seed(key .. "/" .. role .. "/" .. js.to_string(i or 0))
 end
 
-local function strokes(ops, polylines, pen)
-  for _, pts in ipairs(polylines) do
-    ops[#ops + 1] = { op = "stroke", pts = pts, pen = pen }
+--- Stroke ops for the polylines of one hand shape. `s`, the shape's seed
+--- (optional), gives each stroke a fixed pen-pressure phase, so a shape
+--- that moves keeps its line widths (plan §3.7, D13; hosts/koreader/
+--- paint.lua uses op.phase when it is there).
+local function strokes(ops, polylines, pen, s)
+  for i, pts in ipairs(polylines) do
+    local op = { op = "stroke", pts = pts, pen = pen }
+    -- Whole numbers until the last division: a float % differs in its last
+    -- bits between LuaJIT and Lua 5.x, and the digest must not.
+    if s then op.phase = ((s + (i - 1) * 9000) % 62832) / 10000 end
+    ops[#ops + 1] = op
   end
 end
 
@@ -107,7 +115,7 @@ local function grey(ops) ops[#ops].color = "grey" end
 
 --- A hand loop round something, centred on (cx, cy), with half-sizes rx, ry.
 local function ring(ops, cx, cy, rx, ry, s)
-  strokes(ops, hand.ellipse(cx, cy, rx, ry, T.style("mark"), s), T.pen.medium)
+  strokes(ops, hand.ellipse(cx, cy, rx, ry, T.style("mark"), s), T.pen.medium, s)
 end
 
 --- An inked dot of radius `r` in the square at (x, y).

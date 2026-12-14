@@ -1,0 +1,2 @@
+nicbarker/clay e6cc369 (2026-05-20), https://github.com/nicbarker/clay
+Vendored unchanged: clay.h, LICENSE.md (zlib). Re-pin together with ../clay_lua_bindings, only after tests/layout.lua passes on every runtime.

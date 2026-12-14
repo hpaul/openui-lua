@@ -1,0 +1,4 @@
+root = Card([head, form])
+head = CardHeader("Fields", "Gallery, page 3 of 15")
+form = Form("fields", Buttons([Button("Send", Action([@ToAssistant("next")]), "primary")]), [FormControl("Input", Input("city", "Where to?", "text", null, $city), "With a hint under it"), FormControl("TextArea", TextArea("note", "Write a note", 2)), FormControl("Slider", Slider("guests", "discrete", 1, 6, 1, [3]))])
+$city = "Funchal"

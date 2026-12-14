@@ -1,0 +1,3 @@
+root = Card([head, form])
+head = CardHeader("Choices", "Gallery, page 4 of 15")
+form = Form("choices", Buttons([Button("Send", Action([@ToAssistant("next")]), "primary")]), [FormControl("RadioGroup", RadioGroup("room", [RadioItem("Single", "one bed", "a"), RadioItem("Double", "sea view", "b")], "b")), FormControl("CheckBoxGroup", CheckBoxGroup("extras", [CheckBoxItem("Breakfast", "", "breakfast", true), CheckBoxItem("Parking", "", "parking"), CheckBoxItem("Late checkout", "", "late", true)]))])

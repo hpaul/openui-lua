@@ -30,13 +30,17 @@ The tablet MCP server (tools/bridge/src/kobo.ts) adds two helpers:
       on_reset = function(token) end,         -- the bridge started a new document
                                               -- (new_document from an agent); before
                                               -- any page of the same answer
-      on_page = function(id, kind, edit) end, -- a new page starts; kind "answer"
-                                              -- (Claude's answer to the user) or
-                                              -- "agent" (an agent's show/ask), or nil;
+      can = "marks,move,view,place",          -- optional: what the app takes beyond
+                                              -- pages and edits (the canvas, phase P6)
+      on_page = function(id, kind, edit, headers) end, -- a new page starts; kind
+                                              -- "answer" (Claude's answer to the user)
+                                              -- or "agent" (an agent's show/ask), or nil;
                                               -- with `edit` (a page id) it is not a
                                               -- page but an edit-mode patch for page
                                               -- `edit` (X-OpenUI-Edit), to merge
-                                              -- once whole (on_page_done)
+                                              -- once whole (on_page_done); `headers`:
+                                              -- all of the head (names in lower case),
+                                              -- for X-OpenUI-Op, -Card, -Place, -Layout
       on_chunk = function(text, id) end,      -- a piece of it
       on_page_done = function(id) end,        -- the whole page came
       on_page_cut = function(id, message) end, -- it broke off; it comes again
@@ -182,9 +186,12 @@ function M.escape(s)
 end
 
 --- The listen URL for a bridge at `base` ("http://host:port"), given the
---- last page drawn whole ("" for none).
-function M.listen_url(base, have)
-  return (base:gsub("/+$", "")) .. "/kobo/listen?have=" .. M.escape(have or "")
+--- last page drawn whole ("" for none) and, optionally, what the app takes
+--- beyond pages and edits (`can`, "marks,move,view,place").
+function M.listen_url(base, have, can)
+  local url = (base:gsub("/+$", "")) .. "/kobo/listen?have=" .. M.escape(have or "")
+  if type(can) == "string" and can ~= "" then url = url .. "&can=" .. M.escape(can):gsub("%%2C", ",") end
+  return url
 end
 
 --- Seconds to wait before retry number `failures` (1, 2, ...).
@@ -597,10 +604,10 @@ function M.listen(opts)
 end
 
 --- Calls a user callback; an error in it is reported and otherwise ignored.
-function Listener:call(name, a, b, c)
+function Listener:call(name, a, b, c, d)
   local fn = self.opts[name]
   if fn then
-    local ok, err = pcall(fn, a, b, c)
+    local ok, err = pcall(fn, a, b, c, d)
     if not ok and name ~= "on_status" then self:status(self.state, name .. " failed: " .. tostring(err)) end
   end
 end
@@ -620,7 +627,7 @@ function Listener:connect()
   self.req = req
   local request = self.opts.request or M.get
   local handle = request{
-    url = M.listen_url(self.opts.base, self.have),
+    url = M.listen_url(self.opts.base, self.have, self.opts.can),
     first_chunk_timeout = M.LISTEN_TIMEOUT,
     idle_timeout = M.LISTEN_IDLE_TIMEOUT,
     schedule = self.opts.schedule,
@@ -642,7 +649,7 @@ function Listener:connect()
         local kind = headers["x-openui-kind"]
         local edit = headers["x-openui-edit"]
         if type(edit) ~= "string" or edit == "" or #edit > M.MAX_TOKEN then edit = nil end
-        self:call("on_page", id, (kind == "answer" or kind == "agent") and kind or nil, edit)
+        self:call("on_page", id, (kind == "answer" or kind == "agent") and kind or nil, edit, headers)
       end
     end,
     on_chunk = function(text)

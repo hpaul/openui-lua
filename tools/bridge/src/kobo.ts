@@ -1,6 +1,6 @@
-// The tablet's side of the protocol (LAN routes). The Kobo demo's "remote"
-// example (tools/koreader-emulator/demo/hand.lua) speaks it through
-// hosts/koreader/stream.lua.
+// The tablet's side of the protocol (LAN routes). The KOReader plugin's
+// paper app (hosts/koreader/paper_app.lua; the bridge session in
+// hosts/koreader/remote.lua) speaks it through hosts/koreader/stream.lua.
 //
 //   GET  /kobo/listen?have=<page id>
 //        Long poll. When the bridge has a page other than `have`, the reply is
@@ -52,8 +52,37 @@
 //                       (see parseNewDocument); the bridge starts afresh.
 //                       With "reset", the tablet only says it archived its
 //                       document for the bridge's token. Fire-and-forget.
+//   POST /kobo/view     the canvas as drawn, for a view op (see parseView)
+//
+// The canvas (phase P6). A tablet that runs the canvas app says what it takes
+// in its listen URL: /kobo/listen?have=<id>&can=marks,move,view,place
+// (listenCan). Only such a tablet gets these; an older tablet, or the paper
+// app, never sees them, so the protocol stays as it was for them:
+//   - a page's head may carry X-OpenUI-Place (JSON: {"beside":"<card id>",
+//     "side":"right"}, {"x":..,"y":..} or {"region":{x,y,w,h}}) and
+//     X-OpenUI-Layout (JSON: {"width":560,"rotate":3}): where the new card
+//     goes and its size; a tablet that does not know them places the card
+//     as before;
+//   - an op: X-OpenUI-Page is the op's own id (acknowledged by `have` like
+//     an edit), X-OpenUI-Op its kind and X-OpenUI-Card the card it is about:
+//       marks  the body is openui-marks (one JSON object per line, marks.ts),
+//              streamed while the bridge's Claude writes it; the tablet draws
+//              each line once it is whole, then reports POST /kobo/page with
+//              change "marked", "op", "marks" (the card's marks now) and
+//              "errors" (lines it could not draw)
+//       move   the body is JSON {"dx","dy"}, {"x","y"} or {"beside","side"};
+//              the tablet reports change "moved" with "op" and "card" (the
+//              new box), or "opError" (the user is moving that card)
+//       view   no card; the body is JSON {"region":{x,y,w,h}} or {"card":id}
+//              or {}; the tablet answers POST /kobo/view
+//   - asks from the canvas also carry "somPng" (the card with small grey ids
+//     beside each word of the writing, set-of-mark) and "inkmap" (those ids
+//     and their boxes); page reports carry "card" (the card's box) and
+//     "marks" when there are any.
 //
 // Bodies come from the tablet and are checked here; these functions never throw.
+
+import type { MarkReport } from "./marks.ts";
 
 /** Largest /kobo/action body: the action, its form state and the field ink PNGs (base64). */
 export const MAX_ACTION_BYTES = 8 * 1024 * 1024;
@@ -132,6 +161,14 @@ export interface KoboPageReport {
   editError?: string;
   /** For a continuation page the tablet created (change "continued"): the page it continues; `text` is its program. */
   continues?: string;
+  /** On a canvas: the card's paint box, canvas units. */
+  card?: Rect;
+  /** On a canvas: Claude's marks on the card now. */
+  marks?: MarkReport[];
+  /** After an op (marks, move): its id, and why it failed, or the lines the tablet could not draw. */
+  op?: string;
+  opError?: string;
+  errors?: string[];
 }
 
 /** A press or follow-up on an answer page, sent with POST /kobo/ask. */
@@ -152,6 +189,22 @@ export interface AskSpace {
   width?: number;
 }
 
+/** A word of the user's writing on a card, as the set-of-mark image labels it (adapters/eink/inkmap.lua). */
+export interface InkWord {
+  id: string;
+  line?: string;
+  /** Card-local px. */
+  box?: Rect;
+}
+
+/** A rectangle in px (canvas units, or card-local where the field says so). */
+export interface Rect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
 /** The body of POST /kobo/ask: a page report, and the action when the user answered on an answer page. */
 export interface KoboAsk extends KoboPageReport {
   action?: AskAction;
@@ -159,8 +212,44 @@ export interface KoboAsk extends KoboPageReport {
   fieldInk?: InkImage[];
   /** True when the tablet asked by itself: the user wrote on the page and lifted the pen (no button). */
   auto?: boolean;
-  /** The room left for the answer below the user's writing. */
+  /** The room left for the answer below the user's writing (on a canvas: in the region beside it). */
   space?: AskSpace;
+  /**
+   * True when the page is a card on the tablet's canvas (the canvas app): a new page that answers it is placed as a
+   * card beside the user's writing, so Claude is asked for a new page rather than an edit (tablet.ts canvasLines).
+   */
+  canvas?: boolean;
+  /** The card with a small grey id beside each word of the user's writing (base64 PNG; set-of-mark, plan §15). */
+  somPng?: string;
+  /** The ids on somPng: each word of the writing, its line and its box. */
+  inkmap?: InkWord[];
+}
+
+/** One card in a view of the canvas (POST /kobo/view). */
+export interface ViewCard {
+  id: string;
+  /** Its place in the canvas's z-order (1 = bottom), as list_pages numbers pages. */
+  number?: number;
+  /** Its paint box, canvas units. */
+  box: Rect;
+  kind?: string;
+  /** The card it answers (D15). */
+  from?: string;
+  words?: InkWord[];
+  marks?: MarkReport[];
+}
+
+/** The body of POST /kobo/view: the canvas as drawn for a view op. */
+export interface KoboView {
+  op: string;
+  /** The canvas rect shown, canvas units. */
+  view?: Rect;
+  png?: string;
+  somPng?: string;
+  /** Canvas px per image px (the image may be scaled down). */
+  scale?: number;
+  cards: ViewCard[];
+  error?: string;
 }
 
 /** The body of POST /kobo/new-document. */
@@ -330,7 +419,129 @@ export function parsePageReport(body: unknown): Parsed<KoboPageReport> {
   }
   const continues = pageId(body["continues"]);
   if (continues !== undefined && continues !== page) report.continues = continues;
+  const card = rect(body["card"]);
+  if (card !== undefined) report.card = card;
+  const marks = markReports(body["marks"]);
+  if (marks !== undefined) report.marks = marks;
+  const op = pageId(body["op"]);
+  if (op !== undefined) {
+    report.op = op;
+    const why = text(body["opError"]);
+    if (why !== undefined && why !== "") report.opError = why;
+    const errors = body["errors"];
+    if (Array.isArray(errors)) {
+      report.errors = errors.slice(0, MAX_MARK_REPORTS).flatMap((e) => {
+        const t = text(e, 200);
+        return t !== undefined && t !== "" ? [t] : [];
+      });
+    }
+  }
   return { ok: true, value: report };
+}
+
+/** Most marks (or words) one report may list. */
+export const MAX_MARK_REPORTS = 256;
+/** Most cards one view may list. */
+export const MAX_VIEW_CARDS = 200;
+
+/** A rect of finite numbers within MAX_SPACE_PX * 100 (canvas units may be large), or undefined. */
+function rect(value: unknown): Rect | undefined {
+  if (!isRecord(value)) return undefined;
+  const out: Record<string, number> = {};
+  for (const k of ["x", "y", "w", "h"]) {
+    const v = value[k];
+    if (typeof v !== "number" || !Number.isFinite(v) || Math.abs(v) > 1e8) return undefined;
+    out[k] = Math.round(v);
+  }
+  if (out["w"]! < 0 || out["h"]! < 0) return undefined;
+  return out as unknown as Rect;
+}
+
+function markReports(value: unknown): MarkReport[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const out: MarkReport[] = [];
+  for (const m of value.slice(0, MAX_MARK_REPORTS)) {
+    if (!isRecord(m)) continue;
+    const id = text(m["id"], 16);
+    const kind = text(m["kind"], 20);
+    if (id === undefined || kind === undefined) continue;
+    const r: MarkReport = { id, kind };
+    const target = text(m["target"], 400);
+    if (target !== undefined) r.target = target;
+    const box = rect(m["box"]);
+    if (box !== undefined) r.box = box;
+    const note = text(m["text"], 400);
+    if (note !== undefined) r.text = note;
+    out.push(r);
+  }
+  return out;
+}
+
+function inkWords(value: unknown): InkWord[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const out: InkWord[] = [];
+  for (const w of value.slice(0, MAX_MARK_REPORTS)) {
+    if (!isRecord(w)) continue;
+    const id = text(w["id"], 16);
+    if (id === undefined || !/^w\d+$/.test(id)) continue;
+    const word: InkWord = { id };
+    const line = text(w["line"], 16);
+    if (line !== undefined && /^l\d+$/.test(line)) word.line = line;
+    const box = rect(w["box"]);
+    if (box !== undefined) word.box = box;
+    out.push(word);
+  }
+  return out;
+}
+
+/**
+ * The body of POST /kobo/view:
+ *
+ *   { "op": "<op id>", "view": {x,y,w,h}, "png": "<base64>", "somPng": "<base64>", "scale": 1,
+ *     "cards": [ { "id", "number", "box", "kind", "from", "words": [...], "marks": [...] } ] }
+ *
+ * or { "op", "error": "<why>" }.
+ */
+export function parseView(body: unknown): Parsed<KoboView> {
+  if (!isRecord(body)) return { ok: false, error: "the body must be a JSON object" };
+  const op = pageId(body["op"]);
+  if (op === undefined) return { ok: false, error: "op must be the id of the view op" };
+  const out: KoboView = { op, cards: [] };
+  const why = text(body["error"]);
+  if (why !== undefined && why !== "") out.error = why;
+  const view = rect(body["view"]);
+  if (view !== undefined) out.view = view;
+  for (const key of ["png", "somPng"] as const) {
+    const v = body[key];
+    if (v === undefined || v === null) continue;
+    const png = pngData(v);
+    if (png === undefined) return { ok: false, error: `${key} must be base64 PNG data without a data: prefix` };
+    out[key] = png;
+  }
+  const scale = body["scale"];
+  if (typeof scale === "number" && Number.isFinite(scale) && scale > 0 && scale < 100) out.scale = scale;
+  const cards = body["cards"];
+  if (Array.isArray(cards)) {
+    for (const c of cards.slice(0, MAX_VIEW_CARDS)) {
+      if (!isRecord(c)) continue;
+      const id = pageId(c["id"]);
+      const box = rect(c["box"]);
+      if (id === undefined || box === undefined) continue;
+      const card: ViewCard = { id, box };
+      const number = count(c["number"], 100_000);
+      if (number !== undefined) card.number = number;
+      const kind = text(c["kind"], 20);
+      if (kind !== undefined) card.kind = kind;
+      const from = pageId(c["from"]);
+      if (from !== undefined) card.from = from;
+      const words = inkWords(c["words"]);
+      if (words !== undefined && words.length > 0) card.words = words;
+      const marks = markReports(c["marks"]);
+      if (marks !== undefined && marks.length > 0) card.marks = marks;
+      out.cards.push(card);
+    }
+  }
+  return { ok: true, value: out };
 }
 
 /**
@@ -363,8 +574,16 @@ export function parseAsk(body: unknown): Parsed<KoboAsk> {
   if (typeof ink === "string") return { ok: false, error: ink };
   if (ink.length > 0) ask.fieldInk = ink;
   if (isRecord(body) && body["auto"] === true) ask.auto = true;
+  if (isRecord(body) && body["canvas"] === true) ask.canvas = true;
   const space = askSpace(isRecord(body) ? body["space"] : undefined);
   if (space !== undefined) ask.space = space;
+  if (isRecord(body) && body["somPng"] !== undefined && body["somPng"] !== null) {
+    const som = pngData(body["somPng"]);
+    if (som === undefined) return { ok: false, error: "somPng must be base64 PNG data without a data: prefix" };
+    ask.somPng = som;
+  }
+  const words = inkWords(isRecord(body) ? body["inkmap"] : undefined);
+  if (words !== undefined && words.length > 0) ask.inkmap = words;
   return { ok: true, value: ask };
 }
 
@@ -419,4 +638,19 @@ export function parseGesture(body: unknown): Parsed<KoboGesture> {
 export function listenHave(url: string): string | undefined {
   const query = url.includes("?") ? url.slice(url.indexOf("?") + 1) : "";
   return pageId(new URLSearchParams(query).get("have") ?? undefined);
+}
+
+/** What the tablet's app takes beyond pages and edits, from a /kobo/listen URL: "can=marks,move,view,place". */
+export const CAN = ["marks", "move", "view", "place"] as const;
+export type Can = (typeof CAN)[number];
+
+export function listenCan(url: string): Set<Can> {
+  const query = url.includes("?") ? url.slice(url.indexOf("?") + 1) : "";
+  const raw = new URLSearchParams(query).get("can") ?? "";
+  const out = new Set<Can>();
+  for (const part of raw.split(",")) {
+    const p = part.trim();
+    if ((CAN as readonly string[]).includes(p)) out.add(p as Can);
+  }
+  return out;
 }

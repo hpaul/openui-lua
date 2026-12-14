@@ -55,7 +55,7 @@ At start the bridge prints the addresses the Kobo can use, for example `http://1
 | `BRIDGE_EFFORT` | `medium` | `low`, `medium`, `high`, `xhigh` or `max`. |
 | `BRIDGE_MAX_TOKENS` | `16000` | Output limit, thinking included (API source only). |
 | `BRIDGE_FAKE` | unset | `1` is the same as `--fake`. |
-| `BRIDGE_FAKE_FILE` | `examples/cafe/1-try.oui` | File replayed in fake mode, relative to the repository. |
+| `BRIDGE_FAKE_FILE` | `tests/fixtures/pages/cafe/1-try.oui` | File replayed in fake mode, relative to the repository. |
 | `BRIDGE_FAKE_CPS` | `300` | Characters per second in fake mode. |
 | `BRIDGE_FAKE_CHUNK` | `6` | Characters per chunk in fake mode. |
 | `BRIDGE_PAGE_CPS` | `300` | Characters per second at which an MCP page is paced out to the Kobo. |
@@ -126,14 +126,14 @@ Every tablet event is one JSON line in `.local/kobo-events.jsonl` (`connect`, `p
 
 ## Ask
 
-There is no Ask button: the paper answers the user's writing (`tools/koreader-emulator/demo/hand.lua`, timing rules in `hosts/koreader/paper.lua`).
+There is no Ask button: the paper answers the user's writing (`hosts/koreader/asker.lua`, timing rules in `hosts/koreader/paper.lua`).
 
 1. The user writes free ink on a page (ink that stays on the paper; not marks on components, not handwriting in a form's fields). When the pen has left the screen, with no pen frame at all, hovering included, for `AUTO_ASK_PAUSE` (1.5 s), the tablet asks about that page. `READING_SIGN` (0.3 s) after the pen left, the pen scribble already starts right under the user's lowest ink, where the answer will go, and the status line says `Claude is thinking…` while the question is on its way.
 2. It posts the page to `POST /kobo/ask` (`hosts/koreader/stream.lua`, `stream.ask`) with `"auto": true`: a PNG of the whole page as drawn, its form state, its removed parts, the handwriting of its fields (`fieldInk`), and `space`: how many short lines of prose (`lines`, at the page's type size) and pixels (`px`) are left below the user's writing.
 3. The bridge (`src/ask.ts`) records the page and the ask in its page history and decides who answers (below). The message to Claude, and the agent's `ask` action, say that the user wrote by hand and lifted the pen, that the answer appears directly under their handwriting, "About N short lines fit below the user's writing (P px at this page's type size); keep the answer inside that, or the rest moves to a new page", and to refer to the user's words briefly, never restating the question.
 4. The bridge's Claude answers on the page with an edit, which streams to the tablet while Claude writes it (a live edit). The tablet draws it as it comes, like a page: each part as soon as its statement is complete, a pencil underdrawing for parts named but not written yet, text line by line, the pen scribble at the writing point, batched refreshes; the status line says `Claude is writing`. When the patch is whole the tablet merges it as OpenUI's edit mode says (spec section 7); that merge is what the page keeps. An answer as a new page is drawn the same way.
 
-If the user writes again before the answer's first text, the tablet drops the request, the bridge stops Claude (the child process ends), and the page is asked about again after the next pause. Writing while the answer is drawn is asked about after it, under the newest ink. A page is asked about only when it has new free ink since the last ask. `AUTO_ASK = false` in `hand.lua`, or `OPENUI_DEMO_AUTO_ASK=0` in the emulator, turns this off.
+If the user writes again before the answer's first text, the tablet drops the request, the bridge stops Claude (the child process ends), and the page is asked about again after the next pause. Writing while the answer is drawn is asked about after it, under the newest ink. A page is asked about only when it has new free ink since the last ask. The plugin's setting OpenUI settings > Auto-answer (`openui_auto_ask`), or `OPENUI_AUTO_ASK=0` in the emulator, turns this off.
 
 Who answers: an agent that **listens** (an `ask` or `wait_for_action` call under way, or one that ended less than `agentGraceMs` = 20 s ago) gets the ask as an action of type `ask` (with `auto` and `space`), and the reply is `agent`. If no call picks it up within `agentPickupMs` (20 s, counted from a call that finds none under way), the bridge's Claude answers after all. Both values are `TABLET_DEFAULTS` in `src/tablet.ts`, not environment variables.
 
@@ -159,13 +159,13 @@ Limits: one ask at a time (a second gets `409`); on the Kobo, a press is sent on
 
 ### What does not fit
 
-Nothing is cut off. When an answer (an edit or a new page) is whole and still runs past the bottom of the screen, the tablet splits the page's root container at the first child that does not fit: that child and the rest move to a new page right after it, which starts with a small "continued" note, and the page ends with "continued on next page" (`fitPage` in `hand.lua`, `paper.split` in `hosts/koreader/paper.lua`). Both programs are the page's program with `root` re-declared and merged by the core, so each keeps the statements it needs (state statements included) and parses without errors. What the user did on the moved parts (struck out, handwriting, pressed marks) and the form state go with them; the free ink stays. A continuation page answers like the page it continues: presses on an answer's continuation go to Claude, actions on an agent's continuation go to the agent as actions on its page.
+Nothing is cut off. When an answer (an edit or a new page) is whole and still runs past the bottom of the screen, the tablet splits the page's root container at the first child that does not fit: that child and the rest move to a new page right after it, which starts with a small "continued" note, and the page ends with "continued on next page" (`fitPage` in `hosts/koreader/paper_app.lua`, `paper.split` in `hosts/koreader/paper.lua`). Both programs are the page's program with `root` re-declared and merged by the core, so each keeps the statements it needs (state statements included) and parses without errors. What the user did on the moved parts (struck out, handwriting, pressed marks) and the form state go with them; the free ink stays. A continuation page answers like the page it continues: presses on an answer's continuation go to Claude, actions on an agent's continuation go to the agent as actions on its page.
 
 ## New document
 
 A clean slate, for example before recording a demo. Nothing is deleted.
 
-- On the Kobo, hold a finger on the `✕` in the header for about 1 s (`NEW_DOC_HOLD` in `hand.lua`; KOReader's `hold` gesture comes after 0.5 s and the demo waits the rest). A card asks "Start a new document? The current one is archived." with **Yes** and **No**, for the pen or a finger. A plain tap on `✕` still closes the demo.
+- On the Kobo, hold a finger on the `✕` in the header for about 1 s (`NEW_DOC_HOLD` in `hosts/koreader/paper_app.lua`; KOReader's `hold` gesture comes after 0.5 s and the app waits the rest). A card asks "Start a new document? The current one is archived." with **Yes** and **No**, for the pen or a finger. A plain tap on `✕` still closes the app.
 - Yes saves the document and moves its files (`doc.json` and every page file) to `openui-doc/archive/<UTC time>/`, for example `archive/20261212T140405Z/` (`hosts/koreader/doc.lua`, `doc.archive`; a rename, not a copy). Archives are never removed; the log line says how many there are. Then the document starts empty at page 1, and the status line says `waiting for Claude`, as on a fresh install. The Kobo posts `POST /kobo/new-document` through its outbox (5 tries).
 - The bridge drops its page history, the ask conversation, the page on show (a live answer stops) and the Claude Code session mapping, so the next ask starts a new conversation. It logs `new-document` with the Kobo's archived page count.
 - The `new_document` tool does the same from the agent's side. The bridge then sets a new token, sent as `X-OpenUI-Reset` on every listen answer; held listens end at once, so a connected Kobo archives within a moment, and an offline one on its next connect. The Kobo remembers the token (`reset` in `doc.json`), so it acts once per token, and reports back with `POST /kobo/new-document` and `reset` (logged as `document-archived`).

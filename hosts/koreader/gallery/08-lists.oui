@@ -1,0 +1,4 @@
+root = Card([head, list, tabs])
+head = CardHeader("Lists and tabs", "Gallery, page 8 of 15")
+list = ListBlock([ListItem("Pico Ruivo", "5.6 km, hard", null, "Book", Action([@ToAssistant("next")])), ListItem("Levada do Rei", "5.3 km, easy"), ListItem("São Lourenço", "8 km, medium")], "number")
+tabs = Tabs([TabItem("a", "Morning", [TextContent("Tabs: only the open tab's content shows. Tap a name to open it.")]), TabItem("b", "Afternoon", [TextContent("The afternoon tab.")]), TabItem("c", "Evening", [TextContent("The evening tab.")])])

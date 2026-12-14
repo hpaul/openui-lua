@@ -20,7 +20,7 @@ local doc = require("koreader.doc")
 local L = doc.LIMITS
 
 local CHAT = assert(openui.library(harness.read(harness.ROOT .. "/examples/library/openui-chat.json")))
-local CAFE = harness.read(harness.ROOT .. "/examples/cafe/1-try.oui")
+local CAFE = harness.read(harness.ROOT .. "/tests/fixtures/pages/cafe/1-try.oui")
 
 local pass, fail = 0, 0
 local function ok(name, cond, detail)
@@ -241,6 +241,14 @@ do
   page.text = string.rep("x", L.text + 1)
   ok("a text over the limit is not written", doc.encode_page(page) == nil)
   page.text = CAFE
+
+  -- The canvas: writing that was answered stays answered after a reopen (it then takes no new writing).
+  back = doc.decode_page(assert(doc.encode_page(page)))
+  ok("not answered: nothing written", back.answered == nil)
+  page.answered = true
+  back = doc.decode_page(assert(doc.encode_page(page)))
+  ok("answered is kept in the page file", back.answered == true)
+  page.answered = nil
 
   -- Files that are cut short or wrong.
   ok("no file is no page", doc.decode_page(nil) == nil)
@@ -605,7 +613,7 @@ do
   ok("edit on a blank page: the root is the new part", #ib.added == 1 and ib.added[1] == "" and blank.below[1].path == "")
   local lb = layout.build(sb:root(), { x = 0, y = 100, width = 800, text_width = env.text_width,
     line_height = env.line_height, below = doc.below_ids(sb:root(), blank.below) })
-  ok("layout: the answer starts under the question", lb.boxes[sb:root().id].y >= low + 20)
+  ok("layout: the answer starts under the question", lb.boxes[sb:root().id].y >= low + 20, tostring(lb.boxes[sb:root().id].y) .. " vs " .. tostring(low + 20))
 
   -- The page file keeps `below`.
   local again = doc.decode_page(assert(doc.encode_page(p)))

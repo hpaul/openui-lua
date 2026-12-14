@@ -1,0 +1,6 @@
+# Box golden of the Clay layout (tests/layout.lua): every fixture page at two
+# scales and 48 flex cases, boxes and text lines rounded to 1/16 px. It is the
+# same on LuaJIT, Lua 5.4 and Lua 5.5 (and the Kobo build of openui_clay).
+# Record it again (LAYOUT_GOLDEN_WRITE=1) only with a change meant to move
+# things, after the visual review (plan D7).
+901158147

@@ -1,0 +1,4 @@
+root = Card([head, radar, md])
+head = CardHeader("Radar and markdown", "Gallery, page 13 of 15")
+radar = RadarChart(["Views", "Effort", "Shade"], [Series("Pico Ruivo", [9, 8, 3]), Series("Levada do Rei", [6, 3, 8])])
+md = MarkDownRenderer("## MarkDownRenderer\nA paragraph with **bold** and a [link](https://example.com).\n- a list item\n- another one\n> a quote")

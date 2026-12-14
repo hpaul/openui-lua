@@ -8,10 +8,12 @@ second page, streamed in pieces with env.whole, and (the images page) with a
 host that can show images. Every item and op becomes one text line, with all
 its fields and numbers written as %.17g; the digest is a hash of the lines.
 
-  local digest = require("eink_digest")(dump_path)
+  local digest = require("eink_digest")(dump_path, layout_module)
 
 With `dump_path`, the lines are also written to that file, so two runs can be
-diffed when the digest changes.
+diffed when the digest changes. `layout_module` (optional) is the layout to
+hash; the default is eink.layout (eink.layout_v1 is hashed only while it is
+kept for the look-parity test, plan D2).
 ]]
 
 local harness = require("harness")
@@ -62,7 +64,8 @@ local function fields(t)
   return table.concat(parts, " ")
 end
 
-return function(dump_path)
+return function(dump_path, layout_module)
+  local layout = layout_module or layout
   local out = dump_path and assert(io.open(dump_path, "w"))
   local h = 7
   local function line(s)
@@ -86,7 +89,7 @@ return function(dump_path)
   }
   for _, ex in ipairs(EXAMPLES) do
     local name, lib = ex[1], ex[2]
-    local text = harness.read(harness.ROOT .. "/examples/" .. name .. ".oui")
+    local text = harness.read(harness.ROOT .. "/tests/fixtures/pages/" .. name .. ".oui")
     local s = openui.session{ library = lib }
     s:push(text)
     s:finish()

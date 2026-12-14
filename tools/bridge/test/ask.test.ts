@@ -5,7 +5,7 @@
 // document from the tablet and from an agent. Run: npm test.
 
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -256,6 +256,23 @@ describe("POST /kobo/ask", () => {
     assert.ok(events.events().some((e) => e["ev"] === "ask-error"));
   });
 
+  it("an error after Claude wrote keeps the text the marks splitter still held", async () => {
+    // The answer ends in "``", which could still have been the start of a marks fence: the splitter holds it.
+    const file = join(dir, "held.txt");
+    writeFileSync(file, 'root = Card([t])\nt = TextContent("Bom dia")\n``');
+    env["FAKE_CLAUDE_TEXT"] = file;
+    env["FAKE_CLAUDE_MODE"] = "error-result";
+    try {
+      const res = await ask("u-1");
+      const id = (await res.text()).trim().split(" ")[1]!;
+      await until(() => events.events().some((e) => e["ev"] === "ask-error"));
+      await until(() => tablet.record(id)?.text.endsWith("``") === true);
+      assert.equal(tablet.record(id)?.text, 'root = Card([t])\nt = TextContent("Bom dia")\n``');
+    } finally {
+      delete env["FAKE_CLAUDE_TEXT"];
+    }
+  });
+
   it("a newer page (an agent's show) stops Claude's answer and ends the live page", async () => {
     env["FAKE_CLAUDE_MODE"] = "hang";
     const res = await ask("u-1");
@@ -339,6 +356,36 @@ describe("POST /kobo/ask", () => {
     assert.ok(plain.includes("Your answer appears directly under the user's handwriting"));
     const ev2 = events.events().filter((e) => e["ev"] === "ask").at(-1);
     assert.deepEqual([ev2?.["auto"], ev2?.["lines"]], [undefined, undefined]);
+  });
+});
+
+describe("an ask from the canvas", () => {
+  it("asks for a new page placed beside the writing, with the region's width; the log says canvas", async () => {
+    await answered(ask("u-1", { ...AUTO, canvas: true }), 0);
+    const ev = events.events().find((e) => e["ev"] === "ask");
+    assert.equal(ev?.["canvas"], true);
+    const note = inputOf(runs().at(-1)!).at(-1)?.text ?? "";
+    assert.match(note, /This page is a card on the user's canvas; their writing is in the image\./);
+    assert.match(note, /Answer with a whole new page \(plain OpenUI Lang, no openui-edit fence\): the tablet places it as a new card beside their writing\./);
+    assert.ok(note.includes("It is placed about 560 px wide, and about 7 short lines fit"), note);
+    assert.ok(
+      note.includes(
+        "It may continue past the edge of the screen, because the user pans to read it; still keep it compact when you can.",
+      ),
+      note,
+    );
+    assert.ok(!note.includes("Your answer appears directly under the user's handwriting"), note);
+  });
+
+  it("a press on a canvas card asks for a new page too; a paper ask never mentions the canvas", async () => {
+    const a = await answered(ask("u-1", { canvas: true }), 0);
+    await answered(press(a, "More", { number: 2, count: 2, canvas: true }), 1);
+    const note = inputOf(runs().at(-1)!).at(-1)?.text ?? "";
+    assert.match(note, /This page is a card on the user's canvas: answer with a whole new page/);
+    await answered(ask("u-3"), 2);
+    const plain = inputOf(runs().at(-1)!).at(-1)?.text ?? "";
+    assert.ok(!plain.includes("canvas"), plain);
+    assert.equal(events.events().filter((e) => e["ev"] === "ask").at(-1)?.["canvas"], undefined);
   });
 });
 

@@ -54,7 +54,21 @@
 
 import type { ServerResponse } from "node:http";
 import type { EventLog } from "./events.ts";
-import type { AskAction, AskSpace, KoboAction, KoboAsk, KoboGesture, KoboPageReport, NewDocumentReport, RemovedPart } from "./kobo.ts";
+import type {
+  AskAction,
+  AskSpace,
+  Can,
+  InkWord,
+  KoboAction,
+  KoboAsk,
+  KoboGesture,
+  KoboPageReport,
+  KoboView,
+  NewDocumentReport,
+  Rect,
+  RemovedPart,
+} from "./kobo.ts";
+import { MARK_KINDS, NOTE_MAX_CHARS, type CardLayout, type CardPlace, type MarkReport } from "./marks.ts";
 import { splitChars } from "./reply.ts";
 import type { Turn } from "./turns.ts";
 
@@ -99,6 +113,9 @@ export interface Page {
   live?: boolean;
   /** For Claude's answer to the user: the page the user asked or answered on. */
   answers?: string;
+  /** On a canvas: where the new card goes, and its size hints (X-OpenUI-Place, X-OpenUI-Layout). */
+  place?: CardPlace;
+  layout?: CardLayout;
 }
 
 /** What an answer page answers: the page, and the press when the user answered on an answer page. */
@@ -160,8 +177,57 @@ export type EditResult =
   | { ok: true; edit: PageEdit; outcome?: EditOutcome }
   | { ok: false; edit: PageEdit; reason: "no-tablet" | "no-receipt" | "cancelled"; message: string };
 
-/** One delivery to the tablet: a page, or an edit of one. */
-type Delivery = { kind: "page"; id: string; page: Page } | { kind: "edit"; id: string; edit: PageEdit };
+/** What a canvas op does: draw or remove marks on a card, move a card, or send a view of the canvas. */
+export type OpKind = "marks" | "move" | "view";
+
+/** An op on the tablet's canvas (phase P6), on its way to the tablet (kobo.ts, "The canvas"). */
+export interface CardOp {
+  /** Its own id: X-OpenUI-Page of its listen answer, and the tablet's `have` once it has it. */
+  id: string;
+  op: OpKind;
+  /** The card it is about (none for a view). */
+  card?: string;
+  /** The body: openui-marks lines, or JSON. */
+  text: string;
+  by: string;
+  at: Date;
+  /** Written by the bridge's Claude (X-OpenUI-Kind: answer), else by an agent. */
+  answer: boolean;
+  /** True while the body still grows (Claude writes marks). */
+  live?: boolean;
+}
+
+/** What the tablet answered about an op. */
+export interface OpOutcome {
+  error?: string;
+  /** marks: the card's marks now, and the lines it could not draw. */
+  marks?: MarkReport[];
+  errors?: string[];
+  /** move, marks: the card's box now. */
+  card?: Rect;
+  /** view: the canvas as drawn. */
+  view?: KoboView;
+}
+
+export type OpResult =
+  | { ok: true; op: CardOp; outcome?: OpOutcome }
+  | { ok: false; op: CardOp; reason: "no-tablet" | "no-receipt" | "cancelled" | "not-canvas"; message: string };
+
+/** An op whose body comes while it streams (openOp). */
+export interface LiveOp {
+  op: CardOp;
+  append(text: string): void;
+  end(): void;
+}
+
+/** The tablet capability each op needs (kobo.ts listenCan). */
+const OP_NEEDS: Record<OpKind, Can> = { marks: "marks", move: "move", view: "view" };
+
+/** One delivery to the tablet: a page, an edit of one, or a canvas op. */
+type Delivery =
+  | { kind: "page"; id: string; page: Page }
+  | { kind: "edit"; id: string; edit: PageEdit }
+  | { kind: "op"; id: string; op: CardOp };
 
 /** One ask (the user wrote and lifted the pen, or pressed on an answer page): the page as asked, and Claude's answer. */
 export interface AskRecord {
@@ -228,6 +294,12 @@ export interface PageRecord {
   edits?: number;
   editedAt?: Date;
   editError?: string;
+  /** On a canvas: the card's paint box (canvas units), Claude's marks on it, and the ink map of its last ask. */
+  box?: Rect;
+  marks?: MarkReport[];
+  inkmap?: InkWord[];
+  /** The card with set-of-mark ids, from its last ask (base64 PNG). */
+  somPng?: string;
 }
 
 export type ShowResult =
@@ -237,7 +309,17 @@ export type ShowResult =
 export interface ReceivedAction extends KoboAction {
   receivedAt: Date;
   /** For type "ask" (the user's ask, or a press on an answer page, given to a listening agent). */
-  ask?: { kind: "claude" | "blank"; number?: number; count?: number; press?: AskAction; auto?: boolean; space?: AskSpace };
+  ask?: {
+    kind: "claude" | "blank";
+    number?: number;
+    count?: number;
+    press?: AskAction;
+    auto?: boolean;
+    space?: AskSpace;
+    canvas?: boolean;
+    inkmap?: InkWord[];
+    somPng?: string;
+  };
 }
 
 export type WaitResult =
@@ -304,8 +386,13 @@ export class Tablet {
   resetToken: string | undefined;
   /** The tablet's document (its epoch) from its last POST /kobo/new-document, so a retried POST is a no-op. */
   koboDoc: string | undefined;
+  /** What the tablet's app takes beyond pages and edits (its last listen's can=..., kobo.ts listenCan). */
+  can = new Set<Can>();
   private readonly boot = Date.now().toString(36);
   private seq = 0;
+  private opSeq = 0;
+  /** Per op id: resolves when the tablet reports the op's outcome. */
+  private opDone = new Map<string, ReturnType<typeof deferred<OpOutcome>>>();
   private resets = 0;
   private readonly open = new Set<Listener>();
   private unread: ReceivedAction[] = [];
@@ -337,6 +424,11 @@ export class Tablet {
     return this.open.size;
   }
 
+  /** Whether the tablet runs the canvas app (its listen said it takes canvas ops). */
+  get canvas(): boolean {
+    return this.can.size > 0;
+  }
+
   // -- The tablet's side ------------------------------------------------------
 
   /** Any request from the tablet. */
@@ -349,11 +441,13 @@ export class Tablet {
     }
   }
 
-  /** GET /kobo/listen?have=<id>: stream the page the tablet lacks, or hold. */
-  listen(res: ServerResponse, have: string | undefined, from: string): void {
+  /** GET /kobo/listen?have=<id>&can=...: stream the page the tablet lacks, or hold. */
+  listen(res: ServerResponse, have: string | undefined, from: string, can?: Set<Can>): void {
     this.seen(from);
     clearTimeout(this.disconnectTimer);
+    if (can !== undefined) this.can = can;
     if (have !== undefined) this.confirm(have);
+    this.dropUntakeable();
     const l: Listener = { res, from };
     this.open.add(l);
     res.on("close", () => {
@@ -435,7 +529,38 @@ export class Tablet {
       ink: r.ink,
       removed: r.removed.length > 0 ? r.removed.length : undefined,
       png: r.png !== undefined ? kb(r.png) : undefined,
+      op: r.op,
+      marks: r.marks !== undefined ? r.marks.length : undefined,
+      op_error: r.opError,
+      errors: r.errors !== undefined && r.errors.length > 0 ? r.errors.length : undefined,
     });
+    if (r.op !== undefined) {
+      const outcome: OpOutcome = {};
+      if (r.opError !== undefined) outcome.error = r.opError;
+      if (r.marks !== undefined) outcome.marks = r.marks;
+      if (r.errors !== undefined) outcome.errors = r.errors;
+      if (r.card !== undefined) outcome.card = r.card;
+      this.finishOp(r.op, outcome);
+    }
+  }
+
+  /** POST /kobo/view: the canvas as drawn, for view op v.op. */
+  viewReport(v: KoboView, from: string): void {
+    this.seen(from);
+    for (const c of v.cards) {
+      const rec = this.record(c.id);
+      if (!rec) continue;
+      rec.box = c.box;
+      if (c.marks !== undefined) rec.marks = c.marks;
+    }
+    this.opts.log.write("view", {
+      op: v.op,
+      cards: v.cards.length,
+      png: v.png !== undefined ? kb(v.png) : undefined,
+      som: v.somPng !== undefined ? kb(v.somPng) : undefined,
+      error: v.error,
+    });
+    this.finishOp(v.op, v.error !== undefined ? { error: v.error, view: v } : { view: v });
   }
 
   /**
@@ -446,13 +571,15 @@ export class Tablet {
     this.seen(from);
     const rec = this.applyReport(r);
     rec.askedAt = new Date();
+    const marks = r.canvas === true && this.can.has("marks");
     const ask: AskRecord = {
       page: r.page,
-      note: r.action ? pressNote(r, r.action, rec) : askNote(r, rec),
+      note: r.action ? pressNote(r, r.action, rec) : askNote(r, rec, marks),
       at: rec.askedAt,
       done: false,
     };
-    if (r.png !== undefined) ask.png = r.png;
+    // D14: the bridge's Claude gets one image, the set-of-mark one (the ids it may mark), when the tablet sent it.
+    if (r.png !== undefined) ask.png = marks && r.somPng !== undefined ? r.somPng : r.png;
     if (r.action) ask.action = r.action;
     const turns = this.conversation();
     turns.push(askTurn(ask));
@@ -466,7 +593,10 @@ export class Tablet {
       action: r.action?.type,
       message: r.action?.humanFriendlyMessage,
       auto: r.auto ? true : undefined,
+      canvas: r.canvas ? true : undefined,
       lines: r.space?.lines,
+      words: r.inkmap !== undefined ? r.inkmap.length : undefined,
+      som: r.somPng !== undefined ? kb(r.somPng) : undefined,
       turns: turns.length,
       to: "background",
     });
@@ -510,6 +640,11 @@ export class Tablet {
     rec.changedAt = new Date();
     if (r.number !== undefined) rec.koboNumber = r.number;
     if (r.count !== undefined) rec.koboCount = r.count;
+    if (r.card !== undefined) rec.box = r.card;
+    if (r.marks !== undefined) rec.marks = r.marks;
+    const ask = r as KoboAsk;
+    if (ask.inkmap !== undefined) rec.inkmap = ask.inkmap;
+    if (ask.somPng !== undefined) rec.somPng = ask.somPng;
     if (r.edit !== undefined) this.editDone(rec, r);
     else if (r.text !== undefined) {
       // The page's own program, as the tablet has it now (after a split, or on a continuation page).
@@ -574,10 +709,12 @@ export class Tablet {
    * Makes `text` the page on show and hands it to every tablet that listens. `live`: see openPage. `answer`: the page
    * is Claude's answer to the user (it goes out with X-OpenUI-Kind: answer).
    */
-  setPage(text: string, by: string, live = false, answer?: AnswerOf): Page {
+  setPage(text: string, by: string, live = false, answer?: AnswerOf, where?: { place?: CardPlace; layout?: CardLayout }): Page {
     this.seq += 1;
     const page: Page = { id: `${this.boot}-${this.seq}`, text, shownAt: new Date(), by, live };
     if (answer) page.answers = answer.answers;
+    if (where?.place !== undefined) page.place = where.place;
+    if (where?.layout !== undefined) page.layout = where.layout;
     const old = this.page;
     this.page = page;
     this.unread = [];
@@ -684,6 +821,132 @@ export class Tablet {
     return third === "late" ? { ok: true, edit } : { ok: true, edit, outcome: third };
   }
 
+  // -- Canvas ops (phase P6) -------------------------------------------------------------
+
+  /**
+   * Queues an op on the tablet's canvas, after everything queued before it: marks on card `card`, a move of it, or
+   * a view of the canvas (no card). `live`: see openOp. Logs one "op" line.
+   */
+  queueOp(op: OpKind, card: string | undefined, text: string, by: string, answer: boolean, live = false): CardOp {
+    this.opSeq += 1;
+    const o: CardOp = { id: `${this.boot}-o${this.opSeq}`, op, text, by, at: new Date(), answer };
+    if (card !== undefined) o.card = card;
+    if (live) o.live = true;
+    this.started.set(o.id, deferred<void>());
+    this.acked.set(o.id, deferred<void>());
+    this.opDone.set(o.id, deferred<OpOutcome>());
+    this.opts.log.write("op", { op, id: o.id, card, chars: text.length, by, live: live ? true : undefined });
+    this.enqueue({ kind: "op", id: o.id, op: o });
+    return o;
+  }
+
+  /** An op whose body comes while it streams (the bridge's Claude writing marks): as openEdit. */
+  openOp(op: OpKind, card: string, by: string, answer = true, replaced?: (why: string) => void): LiveOp {
+    const o = this.queueOp(op, card, "", by, answer, true);
+    if (replaced) this.onReplaced.set(o.id, replaced);
+    return {
+      op: o,
+      append: (more) => {
+        if (!o.live || more === "") return;
+        o.text += more;
+        this.wakeAll(o.id);
+      },
+      end: () => {
+        if (!o.live) return;
+        o.live = false;
+        this.onReplaced.delete(o.id);
+        this.wakeAll(o.id);
+      },
+    };
+  }
+
+  /**
+   * Queues an op and resolves once the tablet reports its outcome, as editPage does for an edit. Refused at once
+   * when a connected tablet does not take this op (the paper app, or an older canvas app).
+   */
+  async runOp(op: OpKind, card: string | undefined, text: string, by: string, signal?: AbortSignal): Promise<OpResult> {
+    if (this.connected && !this.can.has(OP_NEEDS[op])) {
+      const o: CardOp = { id: "-", op, text, by, at: new Date(), answer: false };
+      if (card !== undefined) o.card = card;
+      return {
+        ok: false,
+        op: o,
+        reason: "not-canvas",
+        message:
+          "The tablet's app does not take this: it works on the OpenUI canvas (Tools > OpenUI canvas on the Kobo), " +
+          "with a plugin from phase P6 or later.",
+      };
+    }
+    const o = this.queueOp(op, card, text, by, false);
+    const started = this.started.get(o.id)!.promise;
+    const acked = this.acked.get(o.id)!.promise;
+    const done = this.opDone.get(o.id)!.promise;
+    const wait1 = timeout(this.opts.connectWaitMs, "late" as const, signal);
+    const first = await Promise.race([started.then(() => "started" as const), wait1.promise]);
+    wait1.clear();
+    if (first === "cancelled") return { ok: false, op: o, reason: "cancelled", message: "Cancelled." };
+    if (first === "late") {
+      return {
+        ok: false,
+        op: o,
+        reason: "no-tablet",
+        message:
+          `No tablet took it within ${Math.round(this.opts.connectWaitMs / 1000)} s` +
+          (this.connected ? " (it was seen recently, maybe it went to sleep)." : " (no tablet is connected).") +
+          " It is kept and done when the tablet connects, in order with new pages.",
+      };
+    }
+    const wait2 = timeout(this.opts.ackSlackMs, "late" as const, signal);
+    const second = await Promise.race([acked.then(() => "acked" as const), wait2.promise]);
+    wait2.clear();
+    if (second === "cancelled") return { ok: false, op: o, reason: "cancelled", message: "Cancelled." };
+    if (second === "late") return { ok: false, op: o, reason: "no-receipt", message: "The tablet started to receive it but did not confirm it." };
+    const wait3 = timeout(this.opts.ackSlackMs, "late" as const, signal);
+    const third = await Promise.race([done, wait3.promise]);
+    wait3.clear();
+    if (third === "cancelled") return { ok: false, op: o, reason: "cancelled", message: "Cancelled." };
+    return third === "late" ? { ok: true, op: o } : { ok: true, op: o, outcome: third };
+  }
+
+  /** The tablet reported op `id`'s outcome (or it can no longer come). */
+  private finishOp(id: string, outcome: OpOutcome): void {
+    const d = this.opDone.get(id);
+    this.opDone.delete(id);
+    d?.resolve(outcome);
+  }
+
+  /**
+   * Ops at the head of the queue that the listening tablet does not take (kobo.ts listenCan) are dropped, so an
+   * older tablet, or the paper app, never gets one.
+   */
+  private dropUntakeable(): void {
+    while (this.queue.length > 0) {
+      const d = this.queue[0]!;
+      if (d.kind !== "op" || this.can.has(OP_NEEDS[d.op.op])) return;
+      this.queue.shift();
+      this.opts.log.write("op-dropped", { op: d.op.op, id: d.id, card: d.op.card, why: "the tablet's app does not take it" });
+      this.dropped(d, "the tablet's app does not take it (it is not the OpenUI canvas of phase P6 or later)");
+    }
+  }
+
+  /**
+   * Delivery `d` left the queue without reaching the tablet: whoever waits for it returns (an edit_page or canvas op
+   * call gets `why` as its error), and a live edit or op ends.
+   */
+  private dropped(d: Delivery, why: string): void {
+    if (d.kind === "edit") this.cut(d.edit, why);
+    if (d.kind === "op") {
+      this.cut(d.op, why);
+      this.finishOp(d.id, { error: why });
+    }
+    this.started.get(d.id)?.resolve();
+    this.started.delete(d.id);
+    this.acked.get(d.id)?.resolve();
+    this.acked.delete(d.id);
+    this.applied.get(d.id)?.resolve({ error: why });
+    this.applied.delete(d.id);
+  }
+
   // -- Agents that listen for the user's asks ---------------------------------------
 
   /** Runs an agent's ask or wait_for_action call; while it runs, and agentGraceMs after, the agent listens. */
@@ -721,6 +984,9 @@ export class Tablet {
     };
     if (r.action?.formName !== undefined) action.formName = r.action.formName;
     if (r.png !== undefined) action.pagePng = r.png;
+    if (r.canvas) action.ask!.canvas = true;
+    if (r.inkmap !== undefined) action.ask!.inkmap = r.inkmap;
+    if (r.somPng !== undefined) action.ask!.somPng = r.somPng;
     if (r.number !== undefined) action.ask!.number = r.number;
     if (r.count !== undefined) action.ask!.count = r.count;
     if (r.action) action.ask!.press = r.action;
@@ -806,9 +1072,9 @@ export class Tablet {
     };
   }
 
-  /** Shows `text` and resolves once the tablet confirms it has the whole page. */
-  async show(text: string, by: string, signal?: AbortSignal): Promise<ShowResult> {
-    const page = this.setPage(text, by);
+  /** Shows `text` and resolves once the tablet confirms it has the whole page. `where`: on a canvas, its place and size. */
+  async show(text: string, by: string, signal?: AbortSignal, where?: { place?: CardPlace; layout?: CardLayout }): Promise<ShowResult> {
+    const page = this.setPage(text, by, false, undefined, where);
     const t0 = performance.now();
     const started = this.started.get(page.id)!.promise;
     const acked = this.acked.get(page.id)!.promise;
@@ -826,7 +1092,7 @@ export class Tablet {
         message:
           `No tablet took the page within ${Math.round(this.opts.connectWaitMs / 1000)} s` +
           (this.connected ? " (it was seen recently, maybe it went to sleep)." : " (no tablet is connected).") +
-          " The page is kept and will be drawn when the tablet connects: on the Kobo, open Tools > OpenUI demo; " +
+          " The page is kept and will be drawn when the tablet connects: on the Kobo, open Tools > OpenUI paper; " +
           '"remote" is its first example.',
       };
     }
@@ -886,15 +1152,7 @@ export class Tablet {
     this.asks.length = 0;
     if (old) this.retire(old, "a new document started");
     // Nothing of the old document goes to the tablet any more; edit_page calls under way return, a live edit ends.
-    for (const d of this.queue.splice(0)) {
-      if (d.kind === "edit") this.cut(d.edit, "a new document started");
-      this.started.get(d.id)?.resolve();
-      this.started.delete(d.id);
-      this.acked.get(d.id)?.resolve();
-      this.acked.delete(d.id);
-      this.applied.get(d.id)?.resolve({ error: "a new document started" });
-      this.applied.delete(d.id);
-    }
+    for (const d of this.queue.splice(0)) this.dropped(d, "a new document started");
     for (const w of [...this.waiters]) {
       this.waiters.delete(w);
       w.resolve({ kind: "new-document" });
@@ -939,13 +1197,7 @@ export class Tablet {
   private enqueue(d: Delivery): void {
     this.queue.push(d);
     // A tablet away for long gets the newest MAX_HISTORY deliveries.
-    while (this.queue.length > MAX_HISTORY) {
-      const gone = this.queue.shift()!;
-      this.started.get(gone.id)?.resolve();
-      this.started.delete(gone.id);
-      this.acked.get(gone.id)?.resolve();
-      this.acked.delete(gone.id);
-    }
+    while (this.queue.length > MAX_HISTORY) this.dropped(this.queue.shift()!, "newer deliveries took its place in the queue");
     for (const l of this.open) if (l.page === undefined) this.idle(l);
   }
 
@@ -991,12 +1243,22 @@ export class Tablet {
   }
 
   /** The head of a listen answer: the page (or "none"), its kind, the page an edit changes, and the reset token. */
-  private heads(id: string, page?: Page, edit?: PageEdit): Record<string, string> {
+  private heads(id: string, page?: Page, edit?: PageEdit, op?: CardOp): Record<string, string> {
     const h: Record<string, string> = { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store", "X-OpenUI-Page": id };
-    if (page) h["X-OpenUI-Kind"] = page.answers !== undefined ? "answer" : "agent";
+    if (page) {
+      h["X-OpenUI-Kind"] = page.answers !== undefined ? "answer" : "agent";
+      // Only a canvas app reads these; header values stay ASCII (ids and numbers).
+      if (page.place !== undefined) h["X-OpenUI-Place"] = JSON.stringify(page.place);
+      if (page.layout !== undefined) h["X-OpenUI-Layout"] = JSON.stringify(page.layout);
+    }
     if (edit) {
       h["X-OpenUI-Edit"] = edit.page;
       h["X-OpenUI-Kind"] = edit.answer ? "answer" : "agent";
+    }
+    if (op) {
+      h["X-OpenUI-Op"] = op.op;
+      if (op.card !== undefined) h["X-OpenUI-Card"] = op.card;
+      h["X-OpenUI-Kind"] = op.answer ? "answer" : "agent";
     }
     if (this.resetToken !== undefined) h["X-OpenUI-Reset"] = this.resetToken;
     return h;
@@ -1004,10 +1266,11 @@ export class Tablet {
 
   /** The tablet confirmed delivery `d` (it asked again with `have` at or after it). */
   private receipt(d: Delivery): void {
-    const since = d.kind === "page" ? d.page.shownAt : d.edit.at;
+    const since = d.kind === "page" ? d.page.shownAt : d.kind === "edit" ? d.edit.at : d.op.at;
     this.opts.log.write("delivered", {
-      page: d.kind === "page" ? d.id : d.edit.page,
+      page: d.kind === "page" ? d.id : d.kind === "edit" ? d.edit.page : d.op.card,
       edit: d.kind === "edit" ? d.id : undefined,
+      op: d.kind === "op" ? `${d.op.op} ${d.id}` : undefined,
       s: Number(((Date.now() - since.getTime()) / 1000).toFixed(1)),
     });
     this.started.get(d.id)?.resolve();
@@ -1081,8 +1344,11 @@ export class Tablet {
     l.page = d.id;
     this.started.get(d.id)?.resolve();
     const res = l.res;
-    const item: Streamed = d.kind === "page" ? d.page : d.edit;
-    res.writeHead(200, d.kind === "page" ? this.heads(d.id, d.page) : this.heads(d.id, undefined, d.edit));
+    const item: Streamed = d.kind === "page" ? d.page : d.kind === "edit" ? d.edit : d.op;
+    res.writeHead(
+      200,
+      d.kind === "page" ? this.heads(d.id, d.page) : d.kind === "edit" ? this.heads(d.id, undefined, d.edit) : this.heads(d.id, undefined, undefined, d.op),
+    );
     if (item.live) {
       this.follow(l, item);
       return;
@@ -1161,8 +1427,62 @@ export function placeLines(space: AskSpace | undefined): string[] {
   return lines;
 }
 
-/** The text that goes with the image of an asked page. */
-export function askNote(r: KoboAsk, rec?: PageRecord): string {
+/**
+ * Where the answer goes when the asked page is a card on the tablet's canvas (KoboAsk.canvas): beside the writing, as
+ * a new card, so the answer is a whole new page there; an edit still changes the asked card itself. The card starts on
+ * the screen, but its width and height are the free space between cards, not the screen (decision D20), so it may
+ * continue past the screen's edge.
+ */
+export function canvasLines(space: AskSpace | undefined): string[] {
+  const room =
+    space && space.width !== undefined
+      ? ` It is placed about ${space.width} px wide, and about ${space.lines} short line${space.lines === 1 ? "" : "s"} ` +
+        "fit before it reaches other cards (more is fine: the cards below move down). It may continue past the edge " +
+        "of the screen, because the user pans to read it; still keep it compact when you can."
+      : "";
+  return [
+    "This page is a card on the user's canvas; their writing is in the image.",
+    "Answer with a whole new page (plain OpenUI Lang, no openui-edit fence): the tablet places it as a new card beside " +
+      `their writing.${room}`,
+    "Write an openui-edit only to change this card itself (fill in or fix its own parts).",
+    "Refer to the user's words briefly when it helps; never restate their question.",
+  ];
+}
+
+/**
+ * How the bridge's Claude may mark the user's writing on a canvas card (plan §15): the openui-marks block, the kinds,
+ * the rules, the ids on the image, and its marks already on the card.
+ */
+export function marksLines(words: InkWord[] | undefined, marks: MarkReport[] | undefined): string[] {
+  if (!words || words.length === 0) return [];
+  const byLine = new Map<string, string[]>();
+  for (const w of words) {
+    const key = w.line ?? "?";
+    byLine.set(key, [...(byLine.get(key) ?? []), w.id]);
+  }
+  const ids = [...byLine.entries()].map(([line, ws]) => `${line}: ${ws.join(" ")}`).join("; ");
+  const lines = [
+    `The small grey ids on the image name the user's words (${ids}). You may mark their writing as a teacher marks ` +
+      "a page: write a fenced block tagged openui-marks, with one JSON object per line, before or after your answer, " +
+      'or alone when a mark says all, for example {"kind":"underline","target":"w2"} or ' +
+      `{"kind":"note","target":"w3","text":"their"}. Kinds: ${MARK_KINDS.join(", ")} (wave is a wavy underline, ` +
+      "brush hatches over something wrong, caret takes side before or after, bracket marks lines in the margin, side " +
+      `left or right; note is an arrow to a note of at most ${NOTE_MAX_CHARS} characters, which the tablet puts in ` +
+      'free space beside the writing). A target is a word (w3), a line (l2), a run of words (w3-w5), or "card". Marks ' +
+      "go on or around the writing; your words never go on it, only in a note. Mark only what helps (a wrong word, the " +
+      "key word, a tick for a right answer); most answers need no marks.",
+  ];
+  if (marks && marks.length > 0) {
+    lines.push(
+      `Your marks on this card now: ${marks.map((m) => `${m.id} ${m.kind} ${m.target ?? ""}${m.text ? ` "${m.text}"` : ""}`.trim()).join("; ")}. ` +
+        'To take one away: {"remove":["m2"]}; all: {"clear":true}. Never remove the user\'s ink.',
+    );
+  }
+  return lines;
+}
+
+/** The text that goes with the image of an asked page. `marks`: the tablet draws Claude's marks (canvas, P6). */
+export function askNote(r: KoboAsk, rec?: PageRecord, marks = false): string {
   const page =
     r.kind === "blank"
       ? "a blank page they wrote on. The image shows the page."
@@ -1171,11 +1491,12 @@ export function askNote(r: KoboAsk, rec?: PageRecord): string {
     ? `The user wrote by hand on ${where(r)} of their tablet document and lifted the pen, so the tablet sent the page ` +
       `by itself (no button). It is ${page}`
     : `The user sent you ${where(r)} of their tablet document, ${page}`;
-  return noteLines(r, [first, ...placeLines(r.space)], rec);
+  const room = r.canvas ? canvasLines(r.space) : placeLines(r.space);
+  return noteLines(r, [first, ...room, ...(marks ? marksLines(r.inkmap, rec?.marks) : [])], rec);
 }
 
 /** The text of a press or follow-up on one of Claude's answer pages: the next turn of the conversation. */
-export function pressNote(r: KoboPageReport, a: AskAction, rec?: PageRecord): string {
+export function pressNote(r: KoboAsk, a: AskAction, rec?: PageRecord): string {
   const form = a.formName !== undefined ? ` in form "${a.formName}"` : "";
   const lines = [
     `The user answered on your page (${where(r)} of their tablet document) with the pen: ${a.type} ` +
@@ -1183,6 +1504,12 @@ export function pressNote(r: KoboPageReport, a: AskAction, rec?: PageRecord): st
       (r.png !== undefined ? "The image shows the page as they see it, with what they wrote or chose." : "No image of the page came with it."),
   ];
   if (isObject(a.params) && Object.keys(a.params).length > 0) lines.push(`Params: ${clip(JSON.stringify(a.params))}`);
+  if (r.canvas) {
+    lines.push(
+      "This page is a card on the user's canvas: answer with a whole new page (plain OpenUI Lang, no openui-edit " +
+        "fence), which the tablet places as a new card beside it.",
+    );
+  }
   return noteLines(r, lines, rec);
 }
 

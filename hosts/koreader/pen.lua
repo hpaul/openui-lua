@@ -11,6 +11,13 @@ strokes (adapters/eink/pen.lua) handed to the widget as an action.
       on_action = function(action, gesture, strokes) end,
       keep = function(gesture, strokes) return true end, -- optional, below
       line_height = function(role) return px end,      -- optional, eink.pen ctx
+      -- optional, for a widget whose coordinates move (the canvas, below):
+      origin = function() return x, y end,             -- screen place of (0, 0)
+      before_down = function(x, y, mode) end,          -- a contact lands (screen x, y);
+                                                       -- "held": the contact draws nothing
+      on_tip = function(phase, x, y, mode) end,        -- every pen frame (screen x, y)
+      sink = function(strokes, g) end,                 -- kept free ink goes here
+      paint_kept = false,                              -- paintTo draws only live ink
     }
     p:start()                    -- while the widget is shown
     p:stop()                     -- on close
@@ -19,6 +26,7 @@ strokes (adapters/eink/pen.lua) handed to the widget as an action.
     p:lastSeen()                 -- when the pen was last near (seconds), or nil
     p:clear()                    -- forget all ink (a new page)
     p:fieldPNG(id)               -- base64 PNG of a field's handwriting
+    p:takeStroke()               -- the stroke being drawn becomes a drag (canvas)
     p:freeInk(), p:fieldInk()    -- the kept ink, to save it
     p:setInk(free, fields)       -- and to put it back
     kpen.png(strokes)            -- base64 PNG of any strokes
@@ -85,6 +93,28 @@ routes every contact in its pen slot to the stylus callback, a finger
 included; onSlot gives finger contacts back to gesture detection, so a hand
 never draws.
 
+Palm as a tool. MT_TOOL_PALM has the eraser's value (2), so KOReader
+routes a palm the panel flags to the stylus callback. A contact with tool 2
+or 3 but without the eraser or side-button latch, on a slot the pen does
+not own, is a palm (eink.canvas.gesture palm_contact): it never erases or
+draws, it counts as the pen being near (fingers are rejected), and its
+contact is dropped from KOReader's gesture detector, so it does not pair
+with the next finger as a two-finger gesture (plan §4.4 point 2). Frames of
+another slot while the pen is down are ignored. near() also counts the last
+pen frame this pen handled (the emulator's pen sends no tool type).
+
+A moving widget (the canvas, hosts/koreader/canvas/app.lua) passes
+opts.origin, so the pen's coordinates are those of the card the pen
+writes on; opts.before_down lets it pick that card when a contact lands
+(the group in progress is decided first if it belongs elsewhere);
+opts.on_tip sees every frame (its gesture machine lifts a card when the
+tip is held still: takeStroke() then drops the stroke and stops drawing
+until the lift; before_down returning "held" makes a tip contact draw
+nothing from the start, while the canvas carries a card); opts.sink takes kept free ink instead of this pen's own
+free list (writing on empty canvas becomes an ink card); with
+opts.paint_kept == false, paintTo draws only the ink not decided yet,
+because the widget draws kept ink itself.
+
 Every decided gesture is logged at info level ("openui pen:"), so a session
 on the device can be read back from KOReader's crash.log.
 
@@ -129,6 +159,13 @@ K.TAP_DELAY = 0.25           -- s: a finger tap waits this long for the pen befo
 -- Linux input codes (linux/input-event-codes.h) and KOReader's tool types.
 local EV_ABS, ABS_MT_TOOL_TYPE, ABS_MT_PRESSURE = 3, 0x37, 0x3a
 local TOOL_FINGER, TOOL_ERASER, TOOL_HIGHLIGHTER = 0, 2, 3
+
+--- Whether a contact routed to the stylus callback is a palm (plan §4.4
+--- point 2; the same rule as eink.canvas.gesture palm_contact).
+function K.palm(tool, eraser, button, owned)
+  if tool ~= TOOL_ERASER and tool ~= TOOL_HIGHLIGHTER then return false end
+  return not (eraser or button or owned)
+end
 
 -- ---------------------------------------------------------------------------
 -- Drawing strokes
@@ -327,15 +364,18 @@ end
 --- True while the pen is near the panel or was within PALM_WINDOW seconds:
 --- finger touches then come from the resting hand.
 function Pen:near()
-  local seen = self.pressure and self.pressure.seen
   if self.down then return true end
-  return seen ~= nil and time.to_s(time.monotonic() - seen) < K.PALM_WINDOW
+  local now = time.monotonic()
+  local seen = self.pressure and self.pressure.seen
+  if seen ~= nil and time.to_s(now - seen) < K.PALM_WINDOW then return true end
+  local frame = self.frame_at
+  return frame ~= nil and time.to_s(now - frame) < K.PALM_WINDOW
 end
 
 --- When the pen was last seen, hovering or touching, in seconds of the
 --- monotonic clock (time.to_s), or nil: the event hook's `seen`, or the last
 --- pen frame this pen handled (the emulator's mouse pen sends no tool type).
---- The remote example asks about the page once this is long enough ago.
+--- The paper app asks about the page once this is long enough ago.
 function Pen:lastSeen()
   local seen = self.pressure and self.pressure.seen
   local frame = self.frame_at
@@ -365,6 +405,7 @@ end
 --- Unregisters, unless another pen has registered since.
 function Pen:stop()
   self.token = self.token + 1
+  self.slot = nil
   if self.input and self.input.stylus_callback == self.callback then self.input:unregisterStylusCallback() end
   self.callback = nil
   self.down, self.stroke = nil, nil
@@ -410,6 +451,10 @@ function Pen:shift(id, f)
 end
 
 function Pen:paintTo(bb, x, y)
+  if self.opts.paint_kept == false then
+    for _, s in ipairs(self.group) do draw_stroke(bb, x, y, s) end
+    return
+  end
   for id, f in pairs(self.fields) do
     local dx, dy = self:shift(id, f)
     if dx then
@@ -437,25 +482,76 @@ function Pen:position(input, slot)
     input.gesture_detector:adjustGesCoordinate(ges)
     x, y = ges.pos.x, ges.pos.y
   end
-  local d = self.widget.dimen
-  return x - (d and d.x or 0), y - (d and d.y or 0)
+  return self:screenToLocal(x, y)
+end
+
+--- Screen x, y (rotation applied) in the pen's coordinates.
+function Pen:screenToLocal(x, y)
+  local ox, oy = self:origin()
+  return x - ox, y - oy
+end
+
+--- The slot's screen position (rotation applied).
+function Pen:screenPos(input, slot)
+  local x, y = self:position(input, slot)
+  local ox, oy = self:origin()
+  return x + ox, y + oy
+end
+
+--- Drops KOReader's gesture contact of a palm's slot (plan §4.4 point 2).
+local function drop_contact(input, slot)
+  local gd = input and input.gesture_detector
+  if not gd or type(gd.getContact) ~= "function" or type(gd.dropContact) ~= "function" then return end
+  local ok, c = pcall(gd.getContact, gd, slot.slot)
+  if ok and c then pcall(gd.dropContact, gd, c) end
 end
 
 function Pen:onSlot(input, slot)
   -- A finger in KOReader's pen slot is a hand: back to gesture detection.
   if slot.tool == TOOL_FINGER then return false end
+  local eraser = input.stylus_eraser_active == true
+  local button = input.stylus_highlighter_active == true
+  -- Another slot while the pen is down: never the pen.
+  if self.down and self.slot ~= nil and slot.slot ~= nil and slot.slot ~= self.slot then
+    if K.palm(slot.tool, eraser, button, false) then drop_contact(input, slot) end
+    return true
+  end
+  -- A palm flagged as tool 2 or 3: no ink, no erasing; the pen counts as near.
+  if K.palm(slot.tool, eraser, button, self.down ~= nil) then
+    self.frame_at = time.monotonic()
+    if not self.palm_logged then
+      self.palm_logged = true
+      logger.info("openui pen: palm contact (tool", slot.tool, ") ignored")
+    end
+    drop_contact(input, slot)
+    return true
+  end
   self.frame_at = time.monotonic()
   if type(slot.x) ~= "number" or type(slot.y) ~= "number" then return true end
-  local x, y = self:position(input, slot)
-  local t = slot.timev and time.to_s(slot.timev) or time.to_s(time.monotonic())
   local touching = type(slot.id) == "number" and slot.id >= 0
+  local mode
   if touching and not self.down then
-    local mode = "ink"
-    if input.stylus_highlighter_active or slot.tool == TOOL_HIGHLIGHTER then
+    mode = "ink"
+    if button or slot.tool == TOOL_HIGHLIGHTER then
       mode = "select"
-    elseif input.stylus_eraser_active or slot.tool == TOOL_ERASER then
+    elseif eraser or slot.tool == TOOL_ERASER then
       mode = "erase"
     end
+    if self.opts.before_down then
+      local sx, sy = self:screenPos(input, slot)
+      if self.opts.before_down(sx, sy, mode) == "held" then mode = "held" end
+    end
+  end
+  local x, y = self:position(input, slot)
+  local t = slot.timev and time.to_s(slot.timev) or time.to_s(time.monotonic())
+  if self.opts.on_tip and (touching or self.down) then
+    local ox, oy = self:origin()
+    local phase = (touching and not self.down) and "down" or (touching and "move" or "up")
+    self.opts.on_tip(phase, x + ox, y + oy, mode or self.down)
+  end
+  if touching and not self.down then
+    self.slot = slot.slot
+    self.palm_logged = nil
     self:penDown(mode, x, y, t)
   elseif touching then
     self:penMove(x, y, t)
@@ -463,6 +559,25 @@ function Pen:onSlot(input, slot)
     self:penUp()
   end
   return true
+end
+
+--- The canvas lifted a card with the pen tip (held still): the stroke being
+--- drawn is dropped (its ink fades) and the pen draws nothing until it lifts.
+--- The rest of the group is decided as usual.
+function Pen:takeStroke()
+  if self.down ~= "ink" then return end
+  local s = self.stroke
+  self.down, self.stroke = "held", nil
+  if s then
+    for i = #self.group, 1, -1 do
+      if self.group[i] == s then table.remove(self.group, i) end
+    end
+    self:repaint(box_of({ s }))
+  end
+  if #self.group > 0 then
+    local token = self.token
+    UIManager:nextTick(function() if self.token == token then self:decide() end end)
+  end
 end
 
 function Pen:point(x, y, t)
@@ -475,6 +590,7 @@ end
 function Pen:penDown(mode, x, y, t)
   self.down = mode
   self.token = self.token + 1 -- a new stroke: the group is not decided yet
+  if mode == "held" then return end -- draws nothing until it lifts (before_down)
   if mode == "select" then
     self:decide()
     local g = { kind = "tap", x = x, y = y, box = { x = x, y = y, w = 0, h = 0 } }
@@ -496,6 +612,7 @@ function Pen:penDown(mode, x, y, t)
 end
 
 function Pen:penMove(x, y, t)
+  if self.down == "held" then return end
   if self.down == "erase" then
     self:eraseAt(x, y)
     return
@@ -515,7 +632,7 @@ end
 
 function Pen:penUp()
   local was = self.down
-  self.down, self.stroke = nil, nil
+  self.down, self.stroke, self.slot = nil, nil, nil
   if was == "erase" and (self.erased or 0) > 0 then
     local n = self.erased
     self.erased = 0
@@ -532,6 +649,7 @@ function Pen:penUp()
 end
 
 function Pen:origin()
+  if self.opts.origin then return self.opts.origin() end
   local d = self.widget.dimen
   return d and d.x or 0, d and d.y or 0
 end
@@ -619,7 +737,11 @@ function Pen:decide()
   end
   if not action and self.opts.keep and #self.free + #strokes <= K.MAX_FREE_STROKES
     and self.opts.keep(g, strokes) then
-    for _, s in ipairs(strokes) do self.free[#self.free + 1] = s end
+    if self.opts.sink then
+      self.opts.sink(strokes, g)
+    else
+      for _, s in ipairs(strokes) do self.free[#self.free + 1] = s end
+    end
     action = { kind = "keep" }
     fade = nil
   end

@@ -1,17 +1,30 @@
 --[[
-KOReader plugin for the device: adds "OpenUI demo" and "OpenUI pen probe" to
-the Tools menu.
+The OpenUI plugin for KOReader. Tools menu:
 
-It runs the same demo as the emulator (tools/koreader-emulator/demo/hand.lua).
-tools/kobo/install.sh copies that demo here under repo/, together with the
-core, the e-ink adapter, the KOReader painter and the examples, in the same
-folder layout as the repository, so the demo finds them as it does at home.
-Development tooling, like the demo.
+  OpenUI canvas     the canvas app (hosts/koreader/canvas/app.lua): cards on
+                    an endless canvas; one finger pans, a held finger or pen
+                    tip drags a card, the pen writes, and Claude's answers
+                    come as cards beside the writing (through the bridge)
+  OpenUI gallery    every component of the official OpenUI library drawn
+                    by hand (hosts/koreader/gallery.lua); nothing is saved
+  OpenUI settings   Bridge address (the bridge, tools/bridge/), Auto-answer,
+                    Pen tip long press selects a card, Canvas settle
+                    refresh, Copy my paper pages onto the canvas
 
-The pen probe records the raw events of every input device for PROBE_SECONDS
-into PROBE_DIR (KOReader's folder, .adds/koreader on a Kobo), with
-/proc/bus/input/devices, so a computer can read over USB what the stylus
-really reports: pressure, hover, tilt, eraser and button.
+The code is the repository's own: tools/kobo/install.sh copies core/,
+adapters/eink/, hosts/koreader/ and the chat library under repo/ in this
+folder, in the repository's layout. In the emulator the plugin folder is
+the repository's hosts/koreader/openui.koplugin itself (linked by
+tools/koreader-emulator/run.sh), so the repository is three folders up.
+lib/ holds the Clay layout module (openui_clay.so) for later phases;
+KOReader puts <plugin>/lib/?.so on package.cpath.
+
+An app's modules are loaded fresh each time it opens, so a new install
+needs no KOReader restart; changes to this file's menu entries do.
+
+The paper app (hosts/koreader/paper_app.lua, OpenUI.open(self, "paper"))
+has no menu entry since the canvas writes and answers (decision D19); the
+emulator still opens it (OPENUI_APP=paper) until its code is removed.
 ]]
 
 local InfoMessage = require("ui/widget/infomessage")
@@ -20,65 +33,202 @@ local WidgetContainer = require("ui/widget/container/widgetcontainer")
 local logger = require("logger")
 local _ = require("gettext")
 
-local DEMO = "/repo/tools/koreader-emulator/demo/hand.lua"
-local PROBE_SECONDS = 20
-local PROBE_DIR = "openui-pen-probe"
+--- The apps this plugin opens: name -> module.
+local APPS = { paper = "koreader.paper_app", canvas = "koreader.canvas.app", gallery = "koreader.gallery" }
 
 local OpenUI = WidgetContainer:extend{
   name = "openui",
   is_doc_only = false,
 }
 
+local function exists(path)
+  local f = io.open(path, "rb")
+  if not f then return false end
+  f:close()
+  return true
+end
+
+--- The folder with core/, adapters/ and hosts/: repo/ on the device, the
+--- repository in the emulator. nil when neither is there.
+function OpenUI.repo(plugin_path)
+  for _, dir in ipairs({ plugin_path .. "/repo", plugin_path .. "/../../.." }) do
+    if exists(dir .. "/core/openui/init.lua") and exists(dir .. "/hosts/koreader/paper_app.lua") then return dir end
+  end
+  return nil
+end
+
+--- Puts the repository's modules on package.path and the plugin's lib/ (the
+--- Clay module) on package.cpath (once); returns the repository folder.
+--- KOReader's plugin loader adds lib/ to the cpath too, but only once the
+--- plugins are loaded; an app opened before that (the emulator's reload patch
+--- at start) would lay every card out as an error card without it.
+function OpenUI.paths(plugin_path)
+  local repo = OpenUI.repo(plugin_path)
+  if not repo then error("no core/ and hosts/ next to the plugin at " .. tostring(plugin_path)) end
+  local paths = repo .. "/core/?.lua;" .. repo .. "/core/?/init.lua;" .. repo .. "/adapters/?.lua;"
+    .. repo .. "/hosts/?.lua;"
+  if not package.path:find(paths, 1, true) then package.path = paths .. package.path end
+  local lib = plugin_path .. "/lib/?.so;"
+  if not package.cpath:find(lib, 1, true) then package.cpath = lib .. package.cpath end
+  return repo
+end
+
+--- OpenUI.paths, and forgets the loaded modules, so the next require reads them fresh.
+function OpenUI.load(plugin_path)
+  local repo = OpenUI.paths(plugin_path)
+  for name in pairs(package.loaded) do
+    if name == "openui" or name:sub(1, 7) == "openui." or name:sub(1, 5) == "eink." or name:sub(1, 9) == "koreader." then
+      package.loaded[name] = nil
+    end
+  end
+  return repo
+end
+
+--- The plugin's settings (hosts/koreader/settings.lua).
+function OpenUI.settings(plugin_path)
+  OpenUI.paths(plugin_path)
+  return require("koreader.settings").new{ store = G_reader_settings, plugin_dir = plugin_path }
+end
+
+--- Opens app `name` ("paper" or "canvas"), loaded fresh. Uses only self.path, so the
+--- emulator's reload patch can call OpenUI.open({ path = ... }, "paper").
+--- Returns the widget, or nil.
+function OpenUI.open(self, name)
+  local ok, widget = pcall(function()
+    local repo = OpenUI.load(self.path)
+    local settings = require("koreader.settings").new{ store = G_reader_settings, plugin_dir = self.path }
+    return require(APPS[name]).new{ repo = repo, settings = settings }
+  end)
+  if not ok then
+    logger.warn("openui: the", name, "app failed to start:", widget)
+    UIManager:show(InfoMessage:new{ text = _("OpenUI failed to start:") .. "\n" .. tostring(widget) })
+    return nil
+  end
+  logger.info("openui:", name, "app started")
+  UIManager:show(widget)
+  return widget
+end
+
 function OpenUI:init()
   self.ui.menu:registerToMainMenu(self)
 end
 
 function OpenUI:addToMainMenu(menu_items)
-  menu_items.openui_demo = {
-    text = _("OpenUI demo"),
+  menu_items.openui_canvas = {
+    text = _("OpenUI canvas"),
     sorting_hint = "tools",
-    callback = function() self:show() end,
+    callback = function() self:open("canvas") end,
   }
-  menu_items.openui_pen_probe = {
-    text = _("OpenUI pen probe"),
+  menu_items.openui_gallery = {
+    text = _("OpenUI gallery"),
     sorting_hint = "tools",
-    callback = function() self:probe() end,
+    callback = function() self:open("gallery") end,
+  }
+  menu_items.openui_settings = {
+    text = _("OpenUI settings"),
+    sorting_hint = "tools",
+    sub_item_table = {
+      {
+        text_func = function()
+          local ok, s = pcall(OpenUI.settings, self.path)
+          return _("Bridge address") .. (ok and (": " .. s:bridgeUrl()) or "")
+        end,
+        keep_menu_open = true,
+        callback = function(touchmenu) self:editBridgeUrl(touchmenu) end,
+      },
+      {
+        text = _("Auto-answer: Claude answers your writing"),
+        checked_func = function()
+          local ok, s = pcall(OpenUI.settings, self.path)
+          return ok and s:autoAsk()
+        end,
+        callback = function()
+          local s = OpenUI.settings(self.path)
+          s:setAutoAsk(not s:autoAsk())
+        end,
+      },
+      {
+        text = _("Pen tip long press selects a card"),
+        checked_func = function()
+          local ok, s = pcall(OpenUI.settings, self.path)
+          return ok and s:penTipHold()
+        end,
+        callback = function()
+          local s = OpenUI.settings(self.path)
+          s:setPenTipHold(not s:penTipHold())
+        end,
+      },
+      {
+        text = _("Canvas settle refresh"),
+        sub_item_table = {
+          self:settleItem("full", _("Full: flashes once, clears all ghosting")),
+          self:settleItem("partial", _("Partial: full quality, no flash, may leave ghosting")),
+          self:settleItem("ui", _("UI: quicker, may leave A2 greys")),
+        },
+      },
+      {
+        text = _("Copy my paper pages onto the canvas"),
+        keep_menu_open = true,
+        callback = function() self:copyPaper() end,
+      },
+    },
   }
 end
 
---- Loads the demo fresh each time, so a new install needs no restart.
-function OpenUI:show()
-  local ok, demo = pcall(dofile, self.path .. DEMO)
-  if ok then ok, demo = pcall(demo.new) end
-  if not ok then
-    logger.warn("openui: the demo failed to start:", demo)
-    UIManager:show(InfoMessage:new{ text = _("OpenUI demo failed to start:") .. "\n" .. tostring(demo) })
-    return
+--- A choice of the canvas settle refresh (koreader.canvas.viewer).
+function OpenUI:settleItem(mode, text)
+  return {
+    text = text,
+    radio = true,
+    checked_func = function()
+      local ok, s = pcall(OpenUI.settings, self.path)
+      return ok and s:canvasSettle() == mode
+    end,
+    callback = function()
+      OpenUI.settings(self.path):setCanvasSettle(mode)
+    end,
+  }
+end
+
+--- Copies the paper document's pages onto the canvas (the paper stays).
+function OpenUI:copyPaper()
+  local ok, n = pcall(function()
+    local repo = OpenUI.load(self.path)
+    local settings = require("koreader.settings").new{ store = G_reader_settings, plugin_dir = self.path }
+    return require(APPS.canvas).copyPaper{ repo = repo, settings = settings }
+  end)
+  local text = ok and string.format(_("%d paper pages put on the canvas."), n)
+    or (_("Copying failed:") .. "\n" .. tostring(n))
+  if not ok then logger.warn("openui: copying the paper pages failed:", n) end
+  UIManager:show(InfoMessage:new{ text = text, timeout = 3 })
+end
+
+--- The bridge address: an input dialog. Empty, or Default: bridge-url.txt
+--- from the install, else this machine.
+function OpenUI:editBridgeUrl(touchmenu)
+  local InputDialog = require("ui/widget/inputdialog")
+  local s = OpenUI.settings(self.path)
+  local dialog
+  local function done(url)
+    s:setBridgeUrl(url)
+    UIManager:close(dialog)
+    if touchmenu then touchmenu:updateItems() end
   end
-  logger.info("openui: demo started")
-  UIManager:show(demo)
-end
-
---- Records raw input events in the background while a message that taps
---- cannot close covers the screen. One file per device: <name>.bin.
-function OpenUI:probe()
-  local script = table.concat({
-    "rm -rf " .. PROBE_DIR,
-    "mkdir -p " .. PROBE_DIR,
-    "cat /proc/bus/input/devices > " .. PROBE_DIR .. "/devices.txt",
-    "pids=",
-    "for d in /dev/input/event*; do cat $d > " .. PROBE_DIR .. "/${d##*/}.bin & pids=\"$pids $!\"; done",
-    "sleep " .. PROBE_SECONDS,
-    "kill $pids",
-    "sync",
-  }, "; ")
-  os.execute("sh -c '" .. script .. "' >/dev/null 2>&1 &")
-  logger.info("openui: pen probe started for", PROBE_SECONDS, "s")
-  UIManager:show(InfoMessage:new{
-    text = string.format(_("Pen probe: for %d seconds, write, tap, hold the pen just above the screen, tilt it, use the eraser end and press the button."), PROBE_SECONDS),
-    dismissable = false,
-    timeout = PROBE_SECONDS,
-  })
+  dialog = InputDialog:new{
+    title = _("Bridge address"),
+    input = s:savedBridgeUrl() or "",
+    input_hint = s:bridgeUrl(),
+    description = _("The address of the OpenUI bridge on your computer, for example http://192.168.1.10:8787. Leave it empty to use the address the installer wrote."),
+    buttons = {
+      {
+        { text = _("Cancel"), id = "close", callback = function() UIManager:close(dialog) end },
+        { text = _("Default"), callback = function() done(nil) end },
+        { text = _("Save"), is_enter_default = true, callback = function() done(dialog:getInputText()) end },
+      },
+    },
+  }
+  UIManager:show(dialog)
+  dialog:onShowKeyboard()
 end
 
 return OpenUI

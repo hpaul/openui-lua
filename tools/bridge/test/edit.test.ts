@@ -21,9 +21,10 @@ import { ASK_BY, EDIT_FENCE } from "../src/ask.ts";
 import { claudeCodeSource } from "../src/claude-code.ts";
 import { DEFAULTS, type Config } from "../src/config.ts";
 import { memoryEventLog } from "../src/events.ts";
-import { parseAsk, parsePageReport } from "../src/kobo.ts";
+import { listenCan, parseAsk, parsePageReport, parseView } from "../src/kobo.ts";
+import { MarksSplitter, markLines } from "../src/marks.ts";
 import { MAX_PAGE_CHARS } from "../src/mcp.ts";
-import { Tablet, type TabletOptions } from "../src/tablet.ts";
+import { MAX_HISTORY, Tablet, type TabletOptions } from "../src/tablet.ts";
 
 const FAKE = new URL("./fake-claude.ts", import.meta.url).pathname;
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAwS2OUAAAAABJRU5ErkJggg==";
@@ -119,12 +120,28 @@ interface Got {
   kind: string | null;
   edit: string | null;
   text: string;
+  /** A canvas op (phase P6): X-OpenUI-Op, -Card; a page's X-OpenUI-Place, -Layout. */
+  op?: string | null;
+  card?: string | null;
+  place?: string | null;
+  layout?: string | null;
 }
 
-async function listenOnce(have: string): Promise<Got> {
-  const res = await fetch(`${base}/kobo/listen?have=${encodeURIComponent(have)}`);
+/** One /kobo/listen, read to the end. `can`: what the tablet takes beyond pages and edits (the canvas app). */
+async function listenOnce(have: string, can = ""): Promise<Got> {
+  const res = await fetch(`${base}/kobo/listen?have=${encodeURIComponent(have)}${can ? `&can=${can}` : ""}`);
   const text = await res.text();
-  return { id: res.headers.get("x-openui-page") ?? "", kind: res.headers.get("x-openui-kind"), edit: res.headers.get("x-openui-edit"), text };
+  const h = (name: string) => res.headers.get(name);
+  return {
+    id: h("x-openui-page") ?? "",
+    kind: h("x-openui-kind"),
+    edit: h("x-openui-edit"),
+    text,
+    op: h("x-openui-op"),
+    card: h("x-openui-card"),
+    place: h("x-openui-place"),
+    layout: h("x-openui-layout"),
+  };
 }
 
 /**
@@ -152,25 +169,53 @@ async function listenPieces(have: string, cutAfter?: number) {
   return { ...head, pieces, text: pieces.map((p) => p.text).join("") };
 }
 
-/** A tablet that listens in a loop and applies each edit by reporting `merge(old, patch)` back. */
+/**
+ * A tablet that listens in a loop and applies each edit by reporting `merge(old, patch)` back. With `can` (the
+ * canvas app), canvas ops go to `onOp`, which by default draws every mark line as m1, m2, ... and reports it.
+ */
 class FakeKobo {
   have = "";
   got: Got[] = [];
   texts = new Map<string, string>();
   running = true;
   done: Promise<void>;
+  can: string;
   merge: (old: string, patch: string) => string = (old, patch) => `${old}\n# merged: ${patch}`;
-  constructor(have = "") {
+  onOp: (g: Got) => Promise<void> = (g) => this.reportOp(g);
+  constructor(have = "", can = "") {
     this.have = have;
+    this.can = can;
     this.done = this.loop();
+  }
+  /** The default canvas: each mark line becomes a mark; a move puts the card at 10,20; a view has one card. */
+  async reportOp(g: Got) {
+    if (g.op === "marks") {
+      const marks = g.text
+        .split("\n")
+        .filter((l) => l.includes('"kind"'))
+        .map((l, i) => ({ id: `m${i + 1}`, kind: (JSON.parse(l) as { kind: string }).kind, box: { x: 1, y: 2, w: 3, h: 4 } }));
+      await post("/kobo/page", { page: g.card, kind: "blank", change: "marked", ink: true, removed: [], op: g.id, marks, errors: [] });
+    } else if (g.op === "move") {
+      await post("/kobo/page", { page: g.card, kind: "blank", change: "moved", ink: true, removed: [], op: g.id, card: { x: 10, y: 20, w: 300, h: 100 } });
+    } else if (g.op === "view") {
+      await post("/kobo/view", {
+        op: g.id,
+        view: { x: 0, y: 0, w: 1264, h: 1504 },
+        png: PNG,
+        somPng: PNG,
+        cards: [{ id: [...this.texts.keys()][0] ?? "c1", number: 1, box: { x: 10, y: 20, w: 300, h: 100 }, kind: "blank", words: [{ id: "w1", line: "l1", box: { x: 1, y: 2, w: 3, h: 4 } }] }],
+      });
+    }
   }
   private async loop() {
     while (this.running) {
       try {
-        const g = await listenOnce(this.have);
+        const g = await listenOnce(this.have, this.can);
         if (g.id === "none") continue;
         this.got.push(g);
-        if (g.edit) {
+        if (g.op) {
+          await this.onOp(g);
+        } else if (g.edit) {
           const merged = this.merge(this.texts.get(g.edit) ?? "", g.text);
           this.texts.set(g.edit, merged);
           await post("/kobo/page", { page: g.edit, kind: "claude", change: "edit", ink: false, removed: [], edit: g.id, text: merged });
@@ -653,6 +698,11 @@ describe("continuation pages", () => {
     const a = parseAsk({ page: "p", png: PNG, auto: true, space: { lines: 500, px: 240.7, width: -3 } });
     assert.ok(a.ok);
     assert.deepEqual(a.ok && [a.value.auto, a.value.space], [true, { lines: 200, px: 240 }]);
+    assert.equal(a.ok && a.value.canvas, undefined);
+    const cv = parseAsk({ page: "p", png: PNG, canvas: true });
+    assert.equal(cv.ok && cv.value.canvas, true);
+    const cn = parseAsk({ page: "p", png: PNG, canvas: "yes" });
+    assert.equal(cn.ok && cn.value.canvas, undefined);
     const b = parseAsk({ page: "p", png: PNG, auto: "yes", space: { lines: "7", px: 10 } });
     assert.ok(b.ok);
     assert.deepEqual(b.ok && [b.value.auto, b.value.space], [undefined, undefined]);
@@ -661,5 +711,193 @@ describe("continuation pages", () => {
     const d = parsePageReport({ page: "p", continues: "p", text: "x" });
     assert.equal(d.ok && d.value.continues, undefined, "a page does not continue itself");
     assert.equal(parsePageReport({ page: "p", continues: "q", text: "x".repeat(200_001) }).ok, false);
+  });
+});
+
+// -- The canvas (phase P6): marks, moves, views, places -------------------------------------
+
+const CAN = "marks,move,view,place";
+
+describe("canvas tools", () => {
+  it("annotate sends openui-marks lines to a canvas tablet and returns the marks it drew", async () => {
+    const kobo = new FakeKobo("", CAN);
+    const client = await mcp();
+    assert.match(text(await client.callTool({ name: "show", arguments: { openui: PAGE } })), /^Shown: page 1/);
+    const r = (await client.callTool({
+      name: "annotate",
+      arguments: { page: 1, marks: [{ kind: "underline", target: "w1" }, { kind: "note", target: "w2-w3", text: "  The \n cat " }] },
+    })) as CallToolResult;
+    assert.equal(r.isError, undefined, text(r));
+    assert.match(text(r), /^Marked on page 1 .*m1 underline at 1,2 3x4; m2 note/);
+    const g = kobo.got.find((x) => x.op === "marks")!;
+    assert.equal(g.card, tablet.pages[0]!.id, "X-OpenUI-Card names the card");
+    assert.equal(g.kind, "agent");
+    assert.equal(g.text, '{"kind":"underline","target":"w1"}\n{"kind":"note","target":"w2-w3","text":"The cat"}\n');
+    assert.deepEqual(tablet.pages[0]!.marks?.map((m) => m.id), ["m1", "m2"], "the card's marks, from the report");
+    const rm = text(await client.callTool({ name: "remove_mark", arguments: { page: 1, ids: ["m1"] } }));
+    assert.match(rm, /^Removed on page 1/);
+    assert.equal(kobo.got.filter((x) => x.op === "marks").at(-1)!.text, '{"remove":["m1"]}\n');
+    await client.callTool({ name: "remove_mark", arguments: { page: 1, all: true } });
+    assert.equal(kobo.got.filter((x) => x.op === "marks").at(-1)!.text, '{"clear":true}\n');
+    await client.close();
+    await kobo.stop();
+  });
+
+  it("canvas ops are refused for a paper tablet and never sent to it", async () => {
+    const kobo = new FakeKobo();
+    const client = await mcp();
+    await client.callTool({ name: "show", arguments: { openui: PAGE } });
+    const r = (await client.callTool({ name: "annotate", arguments: { page: 1, marks: [{ kind: "tick", target: "card" }] } })) as CallToolResult;
+    assert.equal(r.isError, true);
+    assert.match(text(r), /does not take this: it works on the OpenUI canvas/);
+    const v = (await client.callTool({ name: "view_canvas", arguments: {} })) as CallToolResult;
+    assert.equal(v.isError, true);
+    assert.ok(kobo.got.every((x) => !x.op), "no op went to the paper tablet");
+    const shown = text(await client.callTool({ name: "show", arguments: { openui: PAGE, place: { x: 10, y: 20 } } }));
+    assert.match(shown, /not on the canvas, so place and layout were ignored/);
+    await client.close();
+    await kobo.stop();
+  });
+
+  it("an op queued for a tablet that turns out to be paper is dropped at its listen", async () => {
+    tablet.queueOp("marks", "p1", '{"kind":"tick","target":"card"}\n', "test", false);
+    const g = await listenOnce("");
+    assert.equal(g.id, "none", "the paper tablet gets nothing");
+    assert.ok(events.events().some((x) => x["ev"] === "op-dropped"));
+  });
+
+  it("an op pushed out of a long queue returns at once with why, not after a time-out", async () => {
+    const run = tablet.runOp("marks", "p1", '{"kind":"tick","target":"card"}\n', "test");
+    for (let i = 0; i <= MAX_HISTORY; i++) tablet.setPage(`root = Card([])\n# ${i}`, "test");
+    const r = await run;
+    assert.equal(r.ok, true);
+    assert.match(String(r.ok && r.outcome?.error), /newer deliveries took its place/);
+  });
+
+  it("annotate checks the marks before anything is sent", async () => {
+    const client = await mcp();
+    tablet.setPage(PAGE, "mcp show");
+    const long = (await client.callTool({
+      name: "annotate",
+      arguments: { page: 1, marks: [{ kind: "note", target: "w1", text: "x".repeat(81) }] },
+    })) as CallToolResult;
+    assert.equal(long.isError, true);
+    assert.match(text(long), /81 characters; at most 80/);
+    const onInk = (await client.callTool({ name: "annotate", arguments: { page: 1, marks: [{ kind: "circle", target: "w1", text: "no" }] } })) as CallToolResult;
+    assert.match(text(onInk), /only a note has text/);
+    const bad = (await client.callTool({ name: "annotate", arguments: { page: 1, marks: [{ kind: "circle", target: "foo" }] } })) as CallToolResult;
+    assert.match(text(bad), /not a word id/);
+    assert.deepEqual(markLines([{ kind: "caret", target: ["w1", "l2"], side: "after" }]), {
+      ok: true,
+      lines: ['{"kind":"caret","target":["w1","l2"],"side":"after"}'],
+    });
+    await client.close();
+  });
+
+  it("move_card and view_canvas round trip", async () => {
+    const kobo = new FakeKobo("", CAN);
+    const client = await mcp();
+    await client.callTool({ name: "show", arguments: { openui: PAGE } });
+    await client.callTool({ name: "show", arguments: { openui: PAGE } });
+    const m = text(await client.callTool({ name: "move_card", arguments: { page: 1, beside: 2, side: "below" } }));
+    assert.match(m, /^Moved page 1 .*at 10,20 300x100/);
+    const g = kobo.got.find((x) => x.op === "move")!;
+    assert.deepEqual(JSON.parse(g.text), { beside: tablet.pages[1]!.id, side: "below" });
+    const v = (await client.callTool({ name: "view_canvas", arguments: { region: { x: 0, y: 0, w: 800, h: 600 } } })) as CallToolResult;
+    assert.equal(v.isError, undefined, text(v));
+    assert.equal(v.content.filter((c) => c.type === "image").length, 2, "clean and set-of-mark images");
+    assert.match(text(v), /page 1 \S+ \(blank\).* at 10,20 300x100; words w1/);
+    assert.deepEqual(JSON.parse(kobo.got.find((x) => x.op === "view")!.text), { region: { x: 0, y: 0, w: 800, h: 600 } });
+    await client.close();
+    await kobo.stop();
+  });
+
+  it("show with place and layout: the canvas tablet gets them in the page's head", async () => {
+    const kobo = new FakeKobo("", CAN);
+    const client = await mcp();
+    await client.callTool({ name: "show", arguments: { openui: PAGE } });
+    const r = text(await client.callTool({ name: "show", arguments: { openui: PAGE, place: { beside: 1, side: "left" }, layout: { width: 420, rotate: 3 } } }));
+    assert.doesNotMatch(r, /ignored/);
+    const g = kobo.got[1]!;
+    assert.deepEqual(JSON.parse(g.place ?? "{}"), { beside: tablet.pages[0]!.id, side: "left" });
+    assert.deepEqual(JSON.parse(g.layout ?? "{}"), { width: 420, rotate: 3 });
+    assert.equal(kobo.got[0]!.place, null, "no place: no header");
+    const bad = (await client.callTool({ name: "show", arguments: { openui: PAGE, place: { beside: 9 } } })) as CallToolResult;
+    assert.equal(bad.isError, true);
+    await client.close();
+    await kobo.stop();
+  });
+
+  it("the bridge's Claude: an openui-marks block becomes a marks op on the asked card, the rest its answer", async () => {
+    const file = join(dir, "marks.oui");
+    const answer = 'root = Card([t])\nt = TextContent("The cat")\n';
+    writeFileSync(file, `\`\`\`openui-marks\n{"kind":"underline","target":"w1"}\n{"kind":"note","target":"w1","text":"The"}\n\`\`\`\n${answer}`);
+    env["FAKE_CLAUDE_TEXT"] = file;
+    env["FAKE_CLAUDE_CHUNK"] = "7";
+    tablet.setPage("", "test");
+    const id = tablet.page!.id;
+    const kobo = new FakeKobo(id, CAN);
+    await until(() => tablet.can.has("marks"));
+    const inkmap = [{ id: "w1", line: "l1", box: { x: 10, y: 10, w: 80, h: 40 } }, { id: "w2", line: "l1", box: { x: 100, y: 10, w: 60, h: 40 } }];
+    const res = await post("/kobo/ask", askBody(id, { canvas: true, inkmap, somPng: PNG }));
+    assert.equal(res.status, 200);
+    await until(() => tablet.asks[0]?.done === true);
+    await until(() => kobo.got.length >= 2);
+    const op = kobo.got.find((x) => x.op === "marks")!;
+    assert.equal(op.card, id, "on the asked card");
+    assert.equal(op.kind, "answer");
+    assert.equal(op.text, '{"kind":"underline","target":"w1"}\n{"kind":"note","target":"w1","text":"The"}\n');
+    const page = kobo.got.find((x) => !x.op && !x.edit)!;
+    assert.equal(page.text, answer, "the answer page has no marks block in it");
+    assert.ok(tablet.asks[0]!.answerText!.startsWith("```openui-marks\n"), "the conversation keeps the marks");
+    const input = JSON.parse(runs().at(-1)!.input) as { message: { content: Array<{ text?: string; type?: string; source?: { data?: string } }> } };
+    const note = input.message.content.at(-1)?.text ?? "";
+    assert.match(note, /l1: w1 w2/, "the ids Claude may mark");
+    assert.match(note, /openui-marks/);
+    await kobo.stop();
+  });
+
+  it("an answer that is only marks is a whole answer, and a paper tablet's answer drops the block", async () => {
+    const file = join(dir, "only-marks.oui");
+    writeFileSync(file, '```openui-marks\n{"kind":"tick","target":"card"}\n```\n');
+    env["FAKE_CLAUDE_TEXT"] = file;
+    tablet.setPage("", "test");
+    const id = tablet.page!.id;
+    const kobo = new FakeKobo(id, CAN);
+    await until(() => tablet.can.has("marks"));
+    const res = await post("/kobo/ask", askBody(id, { canvas: true, inkmap: [{ id: "w1" }] }));
+    assert.equal(await res.text(), `edit ${id}\n`, "the reply names the asked card");
+    await until(() => tablet.asks[0]?.done === true);
+    await until(() => kobo.got.some((x) => x.op === "marks"));
+    assert.equal(tablet.pages.length, 1, "no answer page");
+    await kobo.stop();
+  });
+
+  it("the openui-marks fence splits the same at every cut of the stream", () => {
+    const whole = 'Intro\n```openui-marks\n{"kind":"tick","target":"w1"}\n{"remove":["m1"]}\n```\nroot = Card([t])\n```openui-marks\n{"clear":true}\n```';
+    const run = (chunks: string[]) => {
+      const out = { text: "", lines: [] as string[], blocks: 0 };
+      const sp = new MarksSplitter({ text: (t) => (out.text += t), open: () => out.blocks++, line: (l) => out.lines.push(l), close: () => {} });
+      for (const c of chunks) sp.write(c);
+      sp.end();
+      return out;
+    };
+    const ref = run([whole]);
+    assert.deepEqual(ref, { text: "Intro\nroot = Card([t])\n", lines: ['{"kind":"tick","target":"w1"}', '{"remove":["m1"]}', '{"clear":true}'], blocks: 2 });
+    for (let i = 1; i < whole.length; i++) assert.deepEqual(run([whole.slice(0, i), whole.slice(i)]), ref, `cut at ${i}`);
+    assert.deepEqual(run([...whole]), ref, "one character at a time");
+    assert.deepEqual(run(["```openui-markdown\nx\n"]).text, "```openui-markdown\nx\n", "a fence that only starts the same is text");
+  });
+
+  it("parses what the canvas tablet sends", () => {
+    assert.deepEqual([...listenCan("/kobo/listen?have=a&can=marks,view,bogus")], ["marks", "view"]);
+    assert.equal(listenCan("/kobo/listen?have=a").size, 0);
+    const v = parseView({ op: "o1", png: PNG, cards: [{ id: "c1", box: { x: 0, y: 0, w: 1, h: 1 } }, { id: "c2" }, "junk"] });
+    assert.ok(v.ok && v.value.cards.length === 1, "cards without a box are left out");
+    assert.equal(parseView({ png: PNG }).ok, false, "a view needs its op");
+    assert.equal(parseView({ op: "o1", png: "data:image/png;base64,xx" }).ok, false);
+    const r = parsePageReport({ page: "p", kind: "blank", change: "marked", ink: true, removed: [], op: "o2", marks: [{ id: "m1", kind: "tick" }, { kind: "x" }], errors: ["bad line", ""] });
+    assert.ok(r.ok);
+    assert.deepEqual(r.ok && [r.value.op, r.value.marks?.length, r.value.errors], ["o2", 1, ["bad line"]]);
   });
 });

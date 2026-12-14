@@ -2,7 +2,7 @@
   "name": "openui-lua-bridge",
   "private": true,
   "type": "module",
-  "description": "Development tooling: streams a Claude answer in OpenUI Lang to the Kobo demo, and serves the tablet to MCP clients.",
+  "description": "Development tooling: streams a Claude answer in OpenUI Lang to the Kobo plugin, and serves the tablet to MCP clients.",
   "engines": {
     "node": ">=24"
   },

@@ -1,0 +1,4 @@
+root = Card([head, hbar, line])
+head = CardHeader("Bars and lines", "Gallery, page 10 of 15")
+hbar = HorizontalBarChart(["Pico Ruivo", "Levada do Rei", "São Lourenço"], [Series("Walkers", [42, 28, 35])])
+line = LineChart(["Mon", "Tue", "Wed", "Thu", "Fri"], [Series("This week", [3, 5, 4, 7, 9]), Series("Last week", [2, 3, 5, 4, 6])])

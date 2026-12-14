@@ -33,8 +33,9 @@ T.rough = {
   small_h = 20,
 }
 
--- Spacing scale: 1, 2, 3, 4, 6 mm.
-T.space = { xs = 12, s = 24, m = 36, l = 48, xl = 72 }
+-- Spacing scale: 1, 2, 3, 4, 6, 8 mm. The names are OpenUI's gap names
+-- (Stack and Card `gap`; "none" is 0).
+T.space = { xs = 12, s = 24, m = 36, l = 48, xl = 72, ["2xl"] = 96 }
 
 -- Type roles. `font` names a host font slot; the host maps it to a file.
 T.type = {
@@ -44,6 +45,20 @@ T.type = {
   data = { size = 38, font = "label" },
   code = { size = 34, font = "code" },
 }
+
+-- The prose hands (font slots for the prose role): each card writes its
+-- body text in one, chosen from its id (plan §16). Headings are written in
+-- `heading_hand`, with their hand-drawn underline. User decision, 14 Dec
+-- 2026 (replaces D16): Caveat for everything, on every card, so the list
+-- holds Caveat only; a second hand would go here (and in the host's
+-- koreader.paint HANDS). Labels, data and code keep their own fonts.
+T.hands = { "caveat" }
+T.heading_hand = "caveat"
+
+-- Per-word variation of handwriting (plan §16, D17), from a seed per word:
+-- the baseline moves by up to `baseline` x the line height, the size by up
+-- to `size`, the gap before a word by up to `space` x a space. No rotation.
+T.vary = { baseline = 0.06, size = 0.03, space = 0.15 }
 
 -- Hatching: lines at -41 degrees, gap = 4 x pen (rough.js hachure defaults).
 T.hatch = { angle = -41, gap = 4 }

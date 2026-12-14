@@ -5,13 +5,20 @@ Draws e-ink adapter items (adapters/eink/layout.lua) on KOReader.
     local env = paint.env(x, y, width)    -- text measuring for layout.build
     paint.draw(bb, ox, oy, page.items, clip_bottom)
 
-Fonts: the handwriting fonts in adapters/eink/fonts (Caveat for prose,
-Playpen Sans for labels and data, both SIL OFL 1.1), served to KOReader as
+Fonts: the handwriting fonts in adapters/eink/fonts (Caveat for prose and
+headings: the `hand` of tokens T.hands; Playpen Sans for labels and data;
+both SIL OFL 1.1),
+served to KOReader as
 fonts/openui/ (tools/koreader-emulator/run.sh links them in the emulator,
 tools/kobo/install.sh copies them to the device). Text goes through
 TextWidget, which shapes with HarfBuzz, so the fonts' contextual alternates
 (several shapes per letter) are used. If a font is missing, the role falls
 back to a font KOReader bundles.
+
+Handwritten lines come with `words` (adapters/eink/layout.lua): each word is
+drawn at its own x, with its baseline shifted by `dy` and its size scaled by
+`scale`, so a line does not look printed. Strokes with a `phase` keep that
+pen-pressure pattern wherever they are drawn.
 ]]
 
 local Blitbuffer = require("ffi/blitbuffer")
@@ -39,6 +46,13 @@ P.FONTS = {
   code = { file = "droid/DroidSansMono.ttf", scale = 0.9 },
 }
 
+-- The prose hands (tokens T.hands): the font a card's prose and headings are
+-- written in. Caveat only (user decision, 14 Dec 2026); an unknown hand
+-- falls back to the prose font slot.
+P.HANDS = {
+  caveat = P.FONTS.prose,
+}
+
 P.INK = Blitbuffer.COLOR_BLACK
 P.PAPER = Blitbuffer.COLOR_WHITE
 P.GREY = Blitbuffer.COLOR_GRAY
@@ -52,7 +66,7 @@ local faces = {}
 --- The KOReader face for a role. Token sizes are device pixels; getFace
 --- scales its size by the screen DPI, so divide that factor out first.
 local function open(slot, size, bold)
-  local px = floor(size * slot.scale * P.scale + 0.5)
+  local px = max(1, floor(size * slot.scale * P.scale + 0.5))
   local file = bold and slot.bold or slot.file
   local index = bold and slot.bold_index or nil
   local key = file .. ":" .. px .. ":" .. tostring(index)
@@ -65,14 +79,17 @@ local function open(slot, size, bold)
   return face or nil
 end
 
-function P.face(role, bold)
+--- The face for a role; `hand` (a T.hands name) picks the prose font,
+--- `size_scale` (optional) a word's size variation.
+function P.face(role, bold, hand, size_scale)
   local t = T.type[role] or T.type.prose
-  local slot = P.FONTS[t.font] or P.FONTS.prose
+  local slot = (t.font == "prose" and hand and P.HANDS[hand]) or P.FONTS[t.font] or P.FONTS.prose
   bold = bold or t.bold
-  local face = open(slot, t.size, bold)
+  local size = t.size * (size_scale or 1)
+  local face = open(slot, size, bold)
   if not face and slot.fallback then
     slot = slot.fallback
-    face = open(slot, t.size, bold)
+    face = open(slot, size, bold)
   end
   -- A bold role with neither a bold file nor a bold instance is emboldened.
   return face, bold and not (slot.bold or slot.bold_index)
@@ -85,8 +102,8 @@ local function widget(text, face, synth, color)
   return TextWidget:new{ text = text, face = face, bold = synth, fgcolor = color or P.INK, padding = 0 }
 end
 
-function P.text_width(text, role, bold)
-  local face, synth = P.face(role, bold)
+function P.text_width(text, role, bold, hand)
+  local face, synth = P.face(role, bold, hand)
   local key = tostring(face) .. tostring(synth) .. text
   local w = widths[key]
   if not w then
@@ -99,8 +116,8 @@ function P.text_width(text, role, bold)
   return w
 end
 
-function P.line_height(role)
-  local face = P.face(role)
+function P.line_height(role, hand)
+  local face = P.face(role, nil, hand)
   local h = face.ftsize:getHeightAndAscender()
   return floor(h * 1.1 + 0.5)
 end
@@ -121,7 +138,7 @@ end
 --- thin where the pen lands and lifts (the first and last 10% of its
 --- length), like ink from a real pen. Nibs of 4 and more get their corners
 --- cut, which reads as round.
-function P.stroke(bb, ox, oy, pts, pen, color, taper, dash)
+function P.stroke(bb, ox, oy, pts, pen, color, taper, dash, phase0)
   color = color or P.INK
   local total = 0
   if taper then
@@ -131,8 +148,9 @@ function P.stroke(bb, ox, oy, pts, pen, color, taper, dash)
   end
   local run = 0
   local lx, ly, lw
-  -- A fixed phase per stroke (from where it starts), so redraws match.
-  local phase = ((pts[1] or 0) * 0.37 + (pts[2] or 0) * 0.71) % 6.283
+  -- A fixed phase per stroke: the seeded one from the layout, or one from
+  -- where the stroke starts, so redraws match.
+  local phase = phase0 or ((pts[1] or 0) * 0.37 + (pts[2] or 0) * 0.71) % 6.283
   for i = 1, #pts - 3, 2 do
     local x1, y1, x2, y2 = pts[i], pts[i + 1], pts[i + 2], pts[i + 3]
     local dx, dy = x2 - x1, y2 - y1
@@ -196,11 +214,28 @@ function P.fill(bb, ox, oy, pts, color)
 end
 
 function P.text(bb, ox, oy, op, color)
-  local face, synth = P.face(op.role, op.bold)
+  local face, synth = P.face(op.role, op.bold, op.font)
   local tw = widget(op.text, face, synth, color)
-  -- TextWidget centres its line in the face height; top-align with our line box.
-  tw:paintTo(bb, ox + op.x, oy + op.y)
+  if type(op.words) ~= "table" or #op.words == 0 then
+    -- TextWidget centres its line in the face height; top-align with our line box.
+    tw:paintTo(bb, ox + op.x, oy + op.y)
+    tw:free()
+    return
+  end
+  -- Word by word: each on the line's baseline, shifted by its dy, at its size.
+  local base = tw:getBaseline()
   tw:free()
+  for _, w in ipairs(op.words) do
+    if type(w.text) == "string" and type(w.x) == "number" then
+      local sc = type(w.scale) == "number" and w.scale or 1
+      local wf, ws = face, synth
+      if sc ~= 1 then wf, ws = P.face(op.role, op.bold, op.font, sc) end
+      local ww = widget(w.text, wf or face, ws, color)
+      local dy = type(w.dy) == "number" and w.dy or 0
+      ww:paintTo(bb, ox + w.x, oy + op.y + dy + base - ww:getBaseline())
+      ww:free()
+    end
+  end
 end
 
 --- Draws items; items that start below `clip_bottom` are left out.
@@ -209,7 +244,8 @@ function P.draw(bb, ox, oy, items, clip_bottom)
     if not clip_bottom or item.y < clip_bottom then
       for _, op in ipairs(item.ops) do
         if op.op == "stroke" then
-          P.stroke(bb, ox, oy, op.pts, op.pen, op.color == "grey" and P.GREY or nil, op.taper ~= false, op.dash)
+          P.stroke(bb, ox, oy, op.pts, op.pen, op.color == "grey" and P.GREY or nil, op.taper ~= false, op.dash,
+            op.phase)
         elseif op.op == "fill" then
           P.fill(bb, ox, oy, op.pts, op.color == "paper" and P.PAPER or nil)
         elseif op.op == "image" then

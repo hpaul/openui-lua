@@ -142,7 +142,7 @@ end
 -- Layout of the trip example -------------------------------------------------
 local checksum = 0
 do
-  local text = harness.read(harness.ROOT .. "/examples/trip.oui")
+  local text = harness.read(harness.ROOT .. "/tests/fixtures/pages/trip.oui")
   -- A fake host: every character is half the font size wide.
   local env = {
     x = 48, y = 120, width = 1168,
@@ -199,7 +199,7 @@ do
 
   -- Rows: the hotel example is a 2 x 2 grid of cards.
   local s5 = openui.session{ library = harness.lib }
-  s5:push(harness.read(harness.ROOT .. "/examples/hotels.oui"))
+  s5:push(harness.read(harness.ROOT .. "/tests/fixtures/pages/hotels.oui"))
   s5:finish()
   ok("hotels parse without errors", #s5:errors() == 0)
   env.scale = 0.6
@@ -218,7 +218,7 @@ do
 
   -- Streaming (env.whole): rows keep their columns, unfinished components
   -- wait in a dashed place, and text shows whole lines only.
-  local hotels = harness.read(harness.ROOT .. "/examples/hotels.oui")
+  local hotels = harness.read(harness.ROOT .. "/tests/fixtures/pages/hotels.oui")
   env.scale = 0.6
   local final_w = cards.lido and cards.lido.w
   local cut = hotels:find("rosas = Card", 1, true) - 1 -- lido written, rosas not yet
@@ -255,7 +255,7 @@ do
   local seen = {}
   for _, step in ipairs(pages) do
     local sc = openui.session{ library = chat }
-    local text = harness.read(harness.ROOT .. "/examples/" .. step .. ".oui")
+    local text = harness.read(harness.ROOT .. "/tests/fixtures/pages/" .. step .. ".oui")
     sc:push(text)
     sc:finish()
     local pc = layout.build(sc:root(), env)
@@ -309,7 +309,7 @@ do
   end
   local function root_of(name)
     local s = openui.session{ library = chat }
-    s:push(harness.read(harness.ROOT .. "/examples/" .. name .. ".oui"))
+    s:push(harness.read(harness.ROOT .. "/tests/fixtures/pages/" .. name .. ".oui"))
     s:finish()
     return s:root()
   end
@@ -470,7 +470,14 @@ do
   for line in io.lines(TESTS .. "/eink_digest.txt") do
     want = want or tonumber(line:match("^(%d+)$"))
   end
+  -- The Clay layout changes the drawing on purpose (positions, line breaks,
+  -- handwriting variation): this value is re-blessed only after the user's
+  -- visual review of the before/after renders (plan §3.7, D7).
   ok("layout digest as recorded", digest == want, tostring(digest) .. " vs recorded " .. tostring(want))
+  -- The layout before Clay, kept only for tests/eink_look.lua, must still
+  -- draw exactly what the recorded digest says.
+  local v1 = require("eink_digest")(nil, require("eink.layout_v1"))
+  ok("old layout (layout_v1) digest as recorded", v1 == want, tostring(v1) .. " vs recorded " .. tostring(want))
 end
 
 print(string.format("eink: %d passed, %d failed  (checksum %.6f, digest %d)", pass, fail, checksum, digest))

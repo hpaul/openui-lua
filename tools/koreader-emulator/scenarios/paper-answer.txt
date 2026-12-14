@@ -1,0 +1,6 @@
+```openui-edit
+root = Card([h, t, more])
+h = CardHeader("Olá")
+t = TextContent("Bom dia! I read your writing.")
+more = Buttons([Button("Tell me more", Action([@ToAssistant("more")]), "secondary")])
+```

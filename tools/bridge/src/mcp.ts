@@ -2,7 +2,9 @@
 // OpenUI pages on the Kobo and gets the user's pen answers back.
 //
 //   tools      show, ask, wait_for_action, edit_page, state, list_pages,
-//              read_page, new_document
+//              read_page, new_document; on the canvas (phase P6) also
+//              view_canvas, move_card, annotate, remove_mark, and the
+//              place and layout arguments of show and ask
 //   resources  openui://system-prompt   OpenUI Lang and the chat component library
 //              openui://eink-note       the note about the e-ink tablet
 //   prompt     openui-tablet            both, with how to use the tools
@@ -16,7 +18,31 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import type { RequestHandlerExtra } from "@modelcontextprotocol/sdk/shared/protocol.js";
 import type { CallToolResult, ServerNotification, ServerRequest } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
-import { placeLines, type EditResult, type PageRecord, type ReceivedAction, type ShowResult, type Tablet, type WaitResult } from "./tablet.ts";
+import type { Rect } from "./kobo.ts";
+import {
+  CARD_MAX_W,
+  CARD_MIN_W,
+  MARK_KINDS,
+  markLines,
+  MAX_COORD,
+  MAX_MARKS,
+  NOTE_MAX_CHARS,
+  removeLine,
+  ROTATE_MAX,
+  type CardLayout,
+  type CardPlace,
+  type MarkReport,
+} from "./marks.ts";
+import {
+  placeLines,
+  type EditResult,
+  type OpResult,
+  type PageRecord,
+  type ReceivedAction,
+  type ShowResult,
+  type Tablet,
+  type WaitResult,
+} from "./tablet.ts";
 
 /** Longest page an agent may send, in characters (a one-screen answer is 0.5 to 4 thousand). */
 export const MAX_PAGE_CHARS = 20_000;
@@ -75,6 +101,18 @@ const ON_THE_PAGE =
   "says is left under the writing; what does not fit moves to a new page. Use show for a new page only when the page " +
   "is full (no room under the writing) or a new page is clearly better.";
 
+/** The canvas (phase P6), for agents: cards, places, marks (plan §6.4, §15). */
+const CANVAS =
+  "When the tablet runs the OpenUI canvas, each page is a card at a place on an endless canvas, and the user's " +
+  "handwriting is a card too. Answer an ask as before: edit_page on the asked card, drawn beside or under the " +
+  "writing. To start a new topic next to a related card, call show or ask with place (beside a card, a canvas point, " +
+  "or a region) and, for a side note, layout.width. view_canvas shows the canvas (a clean image and one with card " +
+  "and word ids); call it before you place or mark anything you have not seen this turn. move_card only when the " +
+  "user asks, or to tidy right after you placed a card. annotate marks the user's writing by word id, as a teacher " +
+  "marks a page (underline, circle, tick, an arrow to a short note, and more); remove_mark takes your marks away. " +
+  "Marks go on or around the user's writing, your words never do (a note goes in free space beside it), and you never " +
+  "remove the user's ink.";
+
 const INSTRUCTIONS =
   "This server draws OpenUI pages on the user's Kobo e-ink tablet and returns what the user does with the pen. " +
   "The tablet keeps a document, like a paper notebook: each page you show (show or ask) is added at the end and " +
@@ -96,7 +134,8 @@ const INSTRUCTIONS =
   "state and what was removed), and new_document only when the user wants a clean slate: it archives the tablet's " +
   "document and starts an empty one. Pages are OpenUI Lang for OpenUI's chat component library; read openui://system-prompt " +
   "before the first page. Fields written by hand have the value \"(handwriting)\"; their ink comes back as PNG images " +
-  "to read, and each answer carries an image of the whole page as drawn.";
+  "to read, and each answer carries an image of the whole page as drawn. " +
+  CANVAS;
 
 function textResult(text: string, isError = false): CallToolResult {
   return isError ? { content: [{ type: "text", text }], isError: true } : { content: [{ type: "text", text }] };
@@ -218,6 +257,13 @@ function askLine(a: ReceivedAction, tablet: Tablet | undefined): string {
       "new parts at the end); the tablet draws it under their writing. Use show for a new page only when the page is full " +
       "or a new page is clearly better.";
   const lines = [what, ...(a.ask?.press ? [] : placeLines(a.ask?.space)), how];
+  const words = a.ask?.inkmap;
+  if (a.ask?.canvas && words && words.length > 0 && tablet?.can.has("marks")) {
+    lines.push(
+      `On the canvas, the words of the user's writing on that card have ids ${words.map((w) => w.id).join(" ")}` +
+        " (view_canvas shows them on an image). You may also mark their writing with annotate, as a teacher marks a page.",
+    );
+  }
   const rec = tablet?.record(a.page);
   if (rec && rec.textKnown && rec.text !== "") lines.push(`The page's current OpenUI program:\n${rec.text}`);
   return lines.join("\n");
@@ -375,6 +421,144 @@ function ago(date: Date | undefined): string {
   return date ? `${date.toISOString()} (${Math.round((Date.now() - date.getTime()) / 1000)} s ago)` : "never";
 }
 
+// -- The canvas (phase P6) -------------------------------------------------------------
+
+/** A page reference of the tools: its number in list_pages or its id. */
+const pageRef_ = z.union([z.number().int().min(1), z.string().min(1).max(64)]);
+const coord = z.number().finite().min(-MAX_COORD).max(MAX_COORD);
+const rectSchema = z.object({ x: coord, y: coord, w: z.number().finite().min(1).max(MAX_COORD), h: z.number().finite().min(1).max(MAX_COORD) });
+const sideSchema = z.enum(["right", "below", "left", "above"]);
+
+/** show/ask: where the new card goes on a canvas. */
+const placeSchema = z
+  .object({
+    beside: pageRef_.optional().describe("Put the card beside this card (its number in list_pages or its id)."),
+    side: sideSchema.optional().describe('Which side of `beside` (default "right").'),
+    x: coord.optional().describe("Or: its top left near this canvas point (moved to the nearest free place)."),
+    y: coord.optional(),
+    region: rectSchema.optional().describe("Or: inside this canvas rect (canvas px, as view_canvas gives boxes)."),
+  })
+  .optional()
+  .describe("On a canvas: where the new card goes. Default: a free place in the user's view. Ignored on paper.");
+const layoutSchema = z
+  .object({
+    width: z.number().int().min(CARD_MIN_W).max(CARD_MAX_W).optional().describe(`The card's layout width in px (${CARD_MIN_W} to ${CARD_MAX_W}; about 400 for a side note).`),
+    rotate: z
+      .number()
+      .finite()
+      .min(-ROTATE_MAX)
+      .max(ROTATE_MAX)
+      .optional()
+      .describe(`A slight tilt in degrees (at most ${ROTATE_MAX} either way), kept with the card; not drawn yet.`),
+  })
+  .optional()
+  .describe("On a canvas: the new card's size hints. Ignored on paper.");
+
+type PlaceArg = z.infer<typeof placeSchema>;
+type LayoutArg = z.infer<typeof layoutSchema>;
+
+/** The place and layout of show/ask as the tablet gets them, or a message when `beside` names no page. */
+export function wherePage(tablet: Tablet, place: PlaceArg, layout: LayoutArg): { place?: CardPlace; layout?: CardLayout } | string {
+  const out: { place?: CardPlace; layout?: CardLayout } = {};
+  if (place) {
+    const p: CardPlace = {};
+    if (place.beside !== undefined) {
+      const rec = tablet.record(place.beside);
+      if (!rec) return `No page ${JSON.stringify(place.beside)} to place beside: give a number from list_pages or a page id.`;
+      p.beside = rec.id;
+      p.side = place.side ?? "right";
+    } else if (place.region) {
+      p.region = roundRect(place.region);
+    } else if (place.x !== undefined && place.y !== undefined) {
+      p.x = Math.round(place.x);
+      p.y = Math.round(place.y);
+    } else if (place.x !== undefined || place.y !== undefined || place.side !== undefined) {
+      return "place needs beside (with side), both x and y, or region.";
+    }
+    if (Object.keys(p).length > 0) out.place = p;
+  }
+  if (layout) {
+    const l: CardLayout = {};
+    if (layout.width !== undefined) l.width = layout.width;
+    if (layout.rotate !== undefined) l.rotate = Math.round(layout.rotate * 10) / 10;
+    if (Object.keys(l).length > 0) out.layout = l;
+  }
+  return out;
+}
+
+function roundRect(r: Rect): Rect {
+  return { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.w), h: Math.round(r.h) };
+}
+
+/** What show/ask add about place and layout: nothing, or that a paper tablet ignores them. */
+function whereNote(tablet: Tablet, where: { place?: CardPlace; layout?: CardLayout }): string {
+  if (!where.place && !where.layout) return "";
+  if (tablet.connected && !tablet.can.has("place")) return " The tablet is not on the canvas, so place and layout were ignored.";
+  return "";
+}
+
+function box(r: Rect | undefined): string {
+  return r ? `${r.x},${r.y} ${r.w}x${r.h}` : "?";
+}
+
+function marksList(marks: MarkReport[] | undefined): string {
+  if (!marks || marks.length === 0) return "none";
+  return marks.map((m) => `${m.id} ${m.kind}${m.target ? ` on ${m.target}` : ""}${m.text ? ` "${m.text}"` : ""}${m.box ? ` at ${box(m.box)}` : ""}`).join("; ");
+}
+
+/** The result of a canvas op that failed to reach the tablet, or was refused there; undefined when it went well. */
+function opFailure(r: OpResult, what: string): CallToolResult | undefined {
+  if (!r.ok) return textResult(`${what}: ${r.message}`, r.reason !== "cancelled");
+  if (r.outcome?.error !== undefined) return textResult(`${what}: the tablet refused it: ${r.outcome.error}.`, true);
+  return undefined;
+}
+
+/** annotate, remove_mark: the card's marks now, and what the tablet could not draw. */
+function marksResult(tablet: Tablet, rec: PageRecord, r: OpResult, done: string): CallToolResult {
+  const ref = pageRef(tablet, rec.id);
+  const bad = opFailure(r, `Not done on ${ref}`);
+  if (bad) return bad;
+  const o = r.ok ? r.outcome : undefined;
+  if (!o) return textResult(`The tablet has the marks for ${ref} but has not reported them yet; view_canvas shows them once it does.`);
+  const lines = [`${done} on ${ref}. Claude's marks on it now: ${marksList(o.marks)}.`];
+  if (o.errors && o.errors.length > 0) lines.push(`The tablet could not draw: ${o.errors.join("; ")}.`);
+  return textResult(lines.join("\n"), o.errors !== undefined && o.errors.length > 0 && (o.marks ?? []).length === 0 && done === "Marked");
+}
+
+/** view_canvas: the canvas as drawn, clean and with ids, and the cards in it. */
+export function viewResult(tablet: Tablet, r: OpResult): CallToolResult {
+  const bad = opFailure(r, "No view of the canvas");
+  if (bad) return bad;
+  const v = r.ok ? r.outcome?.view : undefined;
+  if (!v) return textResult("The tablet took the request but sent no view of the canvas in time; try again.", true);
+  const lines = [
+    `The canvas as drawn on the tablet: ${v.view ? `canvas rect ${box(v.view)}` : "the user's view"}` +
+      `${v.scale !== undefined && v.scale !== 1 ? `, images scaled by 1/${v.scale}` : ""}. Boxes are canvas px.`,
+  ];
+  if (v.cards.length === 0) lines.push("No cards in it.");
+  for (const c of v.cards) {
+    const n = tablet.pages.findIndex((p) => p.id === c.id) + 1;
+    const rec = tablet.record(c.id);
+    const title = rec ? pageTitle(rec) : "";
+    const words = c.words && c.words.length > 0 ? `; words ${c.words.map((w) => w.id).join(" ")}` : "";
+    lines.push(
+      `- ${n > 0 ? `page ${n} ` : ""}${c.id}${c.kind ? ` (${c.kind})` : ""}${title ? ` "${title}"` : ""} at ${box(c.box)}` +
+        `${c.from ? `, answers ${c.from}` : ""}${words}${c.marks && c.marks.length > 0 ? `; your marks: ${marksList(c.marks)}` : ""}`,
+    );
+  }
+  const images: CallToolResult["content"] = [];
+  if (v.png !== undefined) images.push({ type: "image", data: v.png, mimeType: "image/png" });
+  if (v.somPng !== undefined) images.push({ type: "image", data: v.somPng, mimeType: "image/png" });
+  lines.push(
+    images.length === 2
+      ? "Two images follow: the canvas as the user sees it, then the same with small grey ids beside each card (its page id) and each word of the user's writing (w1, w2, ...): annotate takes those word ids."
+      : images.length === 1
+        ? "The image is the canvas as the user sees it."
+        : "No image came with it.",
+  );
+  return { content: [{ type: "text", text: lines.join("\n") }, ...images] };
+}
+
 /** A new MCP server bound to the tablet. Stateless: one per HTTP request. */
 export function createMcpServer(tablet: Tablet, texts: McpTexts, hooks?: McpHooks): McpServer {
   const server = new McpServer({ name: "openui-tablet", version: "0.1.0" }, { instructions: INSTRUCTIONS });
@@ -399,16 +583,19 @@ export function createMcpServer(tablet: Tablet, texts: McpTexts, hooks?: McpHook
         STYLE +
         "\n\n" +
         LANGUAGE_POINTER,
-      inputSchema: { openui },
+      inputSchema: { openui, place: placeSchema, layout: layoutSchema },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     },
-    async ({ openui: text }, extra) => {
+    async ({ openui: text, place, layout }, extra) => {
       const bad = checkPage(text);
       if (bad) return textResult(bad, true);
-      const r = await tablet.show(text, "mcp show", extra.signal);
+      const where = wherePage(tablet, place, layout);
+      if (typeof where === "string") return textResult(where, true);
+      const r = await tablet.show(text, "mcp show", extra.signal, where);
       if (!r.ok) return showFailure(r)!;
       return textResult(
-        `Shown: page ${tablet.pages.length} of the document (${r.page.id}), ${text.length} characters, streamed in ${(r.streamMs / 1000).toFixed(1)} s.`,
+        `Shown: page ${tablet.pages.length} of the document (${r.page.id}), ${text.length} characters, streamed in ${(r.streamMs / 1000).toFixed(1)} s.` +
+          whereNote(tablet, where),
       );
     },
   );
@@ -430,15 +617,17 @@ export function createMcpServer(tablet: Tablet, texts: McpTexts, hooks?: McpHook
         STYLE +
         "\n\n" +
         LANGUAGE_POINTER,
-      inputSchema: { openui, timeout_s: timeoutS },
+      inputSchema: { openui, timeout_s: timeoutS, place: placeSchema, layout: layoutSchema },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     },
-    async ({ openui: text, timeout_s }, extra) => {
+    async ({ openui: text, timeout_s, place, layout }, extra) => {
       const bad = checkPage(text);
       if (bad) return textResult(bad, true);
+      const where = wherePage(tablet, place, layout);
+      if (typeof where === "string") return textResult(where, true);
       const seconds = timeout_s ?? DEFAULT_WAIT_S;
       return tablet.agentCall(async () => {
-        const shown = await withProgress(extra, seconds, "drawing the page", tablet.show(text, "mcp ask", extra.signal));
+        const shown = await withProgress(extra, seconds, "drawing the page", tablet.show(text, "mcp ask", extra.signal, where));
         if (!shown.ok) return showFailure(shown)!;
         const r = await withProgress(
           extra,
@@ -602,6 +791,148 @@ export function createMcpServer(tablet: Tablet, texts: McpTexts, hooks?: McpHook
             : "The tablet is not connected: it archives its document on its next connect.") +
           " Call show or ask for the first page.",
       );
+    },
+  );
+
+  // -- The canvas (phase P6) ---------------------------------------------------------
+
+  server.registerTool(
+    "view_canvas",
+    {
+      title: "See the canvas",
+      description:
+        "On the OpenUI canvas: an image of the canvas as the user sees it now (their view, or the region or card you " +
+        "name), then the same image with small grey ids beside each card and each word of the user's writing (set of " +
+        "mark), and the list of the cards in it: page id and number, box in canvas px, what it answers, its word ids " +
+        "and your marks on it. Use it before you place a card with show/ask place or mark writing with annotate, when " +
+        "you have not seen the canvas this turn. Only on the canvas app.",
+      inputSchema: {
+        region: rectSchema.optional().describe("A canvas rect to show (canvas px). Default: the user's view."),
+        page: pageRef_.optional().describe("Or: one card, by its number in list_pages or its id."),
+      },
+      annotations: { readOnlyHint: true, openWorldHint: true },
+    },
+    async ({ region, page }, extra) => {
+      let body: Record<string, unknown> = {};
+      if (page !== undefined) {
+        const rec = tablet.record(page);
+        if (!rec) return textResult(`No page ${JSON.stringify(page)}: give a number from list_pages or a page id.`, true);
+        body = { card: rec.id };
+      } else if (region) {
+        body = { region: roundRect(region) };
+      }
+      const r = await tablet.runOp("view", undefined, JSON.stringify(body), "mcp view_canvas", extra.signal);
+      return viewResult(tablet, r);
+    },
+  );
+
+  server.registerTool(
+    "move_card",
+    {
+      title: "Move a card on the canvas",
+      description:
+        "On the OpenUI canvas: moves one card (a page) by dx, dy, to a canvas point x, y, or beside another card. The " +
+        "tablet moves it to the nearest free place there, and cards linked to it (its answers) move with it. Returns " +
+        "its new box. Refused while the user is moving that card. Use it only when the user asks, or to tidy right after " +
+        "you placed a card.",
+      inputSchema: {
+        page: pageRef_.describe("The card to move: its number in list_pages or its id."),
+        dx: coord.optional().describe("Move by this many canvas px right (negative: left)."),
+        dy: coord.optional().describe("Move by this many canvas px down (negative: up)."),
+        x: coord.optional().describe("Or: put its top left near this canvas point."),
+        y: coord.optional(),
+        beside: pageRef_.optional().describe("Or: put it beside this card."),
+        side: sideSchema.optional().describe('Which side of `beside` (default "right").'),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    },
+    async ({ page, dx, dy, x, y, beside, side }, extra) => {
+      const rec = tablet.record(page);
+      if (!rec) return textResult(`No page ${JSON.stringify(page)}: give a number from list_pages or a page id.`, true);
+      let body: Record<string, unknown>;
+      if (beside !== undefined) {
+        const other = tablet.record(beside);
+        if (!other) return textResult(`No page ${JSON.stringify(beside)} to move beside.`, true);
+        if (other.id === rec.id) return textResult("A card cannot go beside itself.", true);
+        body = { beside: other.id, side: side ?? "right" };
+      } else if (x !== undefined && y !== undefined) {
+        body = { x: Math.round(x), y: Math.round(y) };
+      } else if (dx !== undefined || dy !== undefined) {
+        body = { dx: Math.round(dx ?? 0), dy: Math.round(dy ?? 0) };
+      } else {
+        return textResult("Give dx and dy, both x and y, or beside.", true);
+      }
+      const r = await tablet.runOp("move", rec.id, JSON.stringify(body), "mcp move_card", extra.signal);
+      const bad = opFailure(r, `Card ${pageRef(tablet, rec.id)} not moved`);
+      if (bad) return bad;
+      const now = r.ok ? r.outcome?.card : undefined;
+      return textResult(
+        now
+          ? `Moved ${pageRef(tablet, rec.id)}: it is at ${box(now)} now (canvas px).`
+          : `The tablet has the move of ${pageRef(tablet, rec.id)} but has not reported the new place yet.`,
+      );
+    },
+  );
+
+  const markSchema = z.object({
+    kind: z.enum(MARK_KINDS).describe(
+      "underline, wave (wavy underline), circle, box, strike, brush (hatch over something wrong), caret (insert " +
+        "mark), tick, cross, bracket (in the margin), note (an arrow to a short note in free space).",
+    ),
+    target: z
+      .union([z.string().min(1).max(20), z.array(z.string().min(1).max(20)).min(1).max(MAX_MARKS)])
+      .describe('A word id ("w3"), a line id ("l2"), a run of words ("w3-w5"), a list of those, or "card" (all the writing).'),
+    text: z.string().max(400).optional().describe(`Only for a note: at most ${NOTE_MAX_CHARS} characters.`),
+    side: z.enum(["before", "after", "left", "right"]).optional().describe('caret: "before" or "after" the word; bracket: "left" or "right".'),
+  });
+
+  server.registerTool(
+    "annotate",
+    {
+      title: "Mark the user's writing",
+      description:
+        "On the OpenUI canvas: draws marks by hand on the user's handwriting on one card, as a teacher marks a page: " +
+        "underline, wave, circle, box, strike, brush, caret, tick, cross, bracket, or a note (an arrow from the words to " +
+        `a short note of at most ${NOTE_MAX_CHARS} characters, which the tablet puts in free space beside the writing). ` +
+        "Targets are the word and line ids of view_canvas (or of the ask). Marks go on or around the writing and never " +
+        "change it; your words never go on it, only in a note. Returns the marks on the card now (id, kind, box) and the " +
+        "lines the tablet could not draw. Mark only what helps: a wrong word, the key word, a tick for a right answer.",
+      inputSchema: {
+        page: pageRef_.describe("The card with the user's writing: its number in list_pages or its id."),
+        marks: z.array(markSchema).min(1).max(MAX_MARKS),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    },
+    async ({ page, marks }, extra) => {
+      const rec = tablet.record(page);
+      if (!rec) return textResult(`No page ${JSON.stringify(page)}: give a number from list_pages or a page id.`, true);
+      const lines = markLines(marks);
+      if (!lines.ok) return textResult(lines.error, true);
+      const r = await tablet.runOp("marks", rec.id, `${lines.lines.join("\n")}\n`, "mcp annotate", extra.signal);
+      return marksResult(tablet, rec, r, "Marked");
+    },
+  );
+
+  server.registerTool(
+    "remove_mark",
+    {
+      title: "Remove your marks from the user's writing",
+      description:
+        "On the OpenUI canvas: removes marks you (or the bridge's Claude) drew on one card, by mark id (from annotate, " +
+        "view_canvas or read_page), or all of them. Only Claude's marks: the user's ink is never removed.",
+      inputSchema: {
+        page: pageRef_.describe("The card: its number in list_pages or its id."),
+        ids: z.array(z.string().regex(/^m\d+$/)).min(1).max(MAX_MARKS).optional().describe('Mark ids, e.g. ["m2"].'),
+        all: z.boolean().optional().describe("True: all of Claude's marks on the card."),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
+    },
+    async ({ page, ids, all }, extra) => {
+      const rec = tablet.record(page);
+      if (!rec) return textResult(`No page ${JSON.stringify(page)}: give a number from list_pages or a page id.`, true);
+      if (!all && (!ids || ids.length === 0)) return textResult("Give ids, or all: true.", true);
+      const r = await tablet.runOp("marks", rec.id, `${removeLine(all ? "all" : ids!)}\n`, "mcp remove_mark", extra.signal);
+      return marksResult(tablet, rec, r, "Removed");
     },
   );
 

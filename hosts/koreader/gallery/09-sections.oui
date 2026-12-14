@@ -1,0 +1,4 @@
+root = Card([head, acc, sections])
+head = CardHeader("Sections", "Gallery, page 9 of 15")
+acc = Accordion([AccordionItem("a", "Accordion: all open on paper", [TextContent("Paper does not fold, so every section shows.")]), AccordionItem("b", "A second section", [TextContent("With its own content.")])])
+sections = SectionBlock([SectionItem("a", "SectionBlock: open on paper", [TextContent("Like the accordion, every section shows.")])])

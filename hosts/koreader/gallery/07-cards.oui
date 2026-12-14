@@ -1,0 +1,4 @@
+root = Card([head, nested, more])
+head = CardHeader("Cards and follow-ups", "Gallery, page 7 of 15")
+nested = Card([CardHeader("A Card inside", "with its own frame"), TextContent("Cards nest, and each gets a hand-drawn frame.")])
+more = FollowUpBlock([FollowUpItem("FollowUpBlock: a suggested question"), FollowUpItem("and another one")])

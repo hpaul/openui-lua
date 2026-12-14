@@ -2,3 +2,5 @@
 *.log
 /tmp/
 /.local/
+/build/
+/hosts/koreader/openui.koplugin/lib/

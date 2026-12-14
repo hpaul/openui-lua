@@ -13,6 +13,7 @@
 //                       asks by itself): an agent that listens gets it, else
 //                       Claude answers with an edit of the page or a new page,
 //                       streamed through /kobo/listen (ask.ts)
+//   POST /kobo/view     the canvas as drawn, for a view op (view_canvas)
 //   POST /kobo/new-document  the user started a new document on the tablet:
 //                       the bridge starts afresh (see NewDocument below)
 //   POST /mcp           the MCP server for agents (see mcp.ts), this machine only
@@ -27,6 +28,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { Asker, AskError, fromAction, type AskRoute } from "./ask.ts";
 import { NO_SOURCE, type Config } from "./config.ts";
 import {
+  listenCan,
   listenHave,
   MAX_ACTION_BYTES,
   MAX_EVENT_BYTES,
@@ -36,6 +38,7 @@ import {
   parseGesture,
   parseNewDocument,
   parsePageReport,
+  parseView,
   type KoboAction,
   type NewDocumentReport,
 } from "./kobo.ts";
@@ -188,7 +191,7 @@ function answerPress(action: KoboAction, from: string, tablet: Tablet, asker: As
 async function handleKobo(path: string, req: IncomingMessage, res: ServerResponse, tablet: Tablet, asker: Asker, newDocument: NewDocument) {
   if (path === "/kobo/listen") {
     if (req.method !== "GET") throw new HttpError(405, "Use GET /kobo/listen.");
-    tablet.listen(res, listenHave(req.url ?? ""), peer(req));
+    tablet.listen(res, listenHave(req.url ?? ""), peer(req), listenCan(req.url ?? ""));
     return;
   }
   if (req.method !== "POST") throw new HttpError(405, `Use POST ${path}.`);
@@ -208,6 +211,10 @@ async function handleKobo(path: string, req: IncomingMessage, res: ServerRespons
     const parsed = parsePageReport(await readJson(req, MAX_PAGE_REPORT_BYTES));
     if (!parsed.ok) throw new HttpError(400, `Bad page report: ${parsed.error}.`);
     tablet.pageReport(parsed.value, peer(req));
+  } else if (path === "/kobo/view") {
+    const parsed = parseView(await readJson(req, MAX_PAGE_REPORT_BYTES));
+    if (!parsed.ok) throw new HttpError(400, `Bad view: ${parsed.error}.`);
+    tablet.viewReport(parsed.value, peer(req));
   } else {
     const parsed = parseGesture(await readJson(req, MAX_EVENT_BYTES));
     if (!parsed.ok) throw new HttpError(400, `Bad event: ${parsed.error}.`);
@@ -239,6 +246,7 @@ export function createApp(config: Config, source: ReplySource | undefined, table
       path === "/kobo/action" ||
       path === "/kobo/event" ||
       path === "/kobo/page" ||
+      path === "/kobo/view" ||
       path === "/kobo/new-document"
     )
       route = handleKobo(path, req, res, tablet, asker, newDocument);

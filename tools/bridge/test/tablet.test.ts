@@ -33,7 +33,7 @@ function config(): Config {
     maxTokens: 100,
     effort: "low",
     apiKey: undefined,
-    fakeFile: new URL("../../../examples/cafe/1-try.oui", import.meta.url).pathname,
+    fakeFile: new URL("../../../tests/fixtures/pages/cafe/1-try.oui", import.meta.url).pathname,
     fakeCps: 100000,
     fakeChunk: 50,
     maxBodyBytes: DEFAULTS.maxBodyBytes,
@@ -312,7 +312,20 @@ describe("MCP", () => {
   it("lists the tools, the resources and the prompt", async () => {
     const client = await mcp();
     const tools = (await client.listTools()).tools.map((t) => t.name).sort();
-    assert.deepEqual(tools, ["ask", "edit_page", "list_pages", "new_document", "read_page", "show", "state", "wait_for_action"]);
+    assert.deepEqual(tools, [
+      "annotate",
+      "ask",
+      "edit_page",
+      "list_pages",
+      "move_card",
+      "new_document",
+      "read_page",
+      "remove_mark",
+      "show",
+      "state",
+      "view_canvas",
+      "wait_for_action",
+    ]);
     const show = (await client.listTools()).tools.find((t) => t.name === "show")!;
     assert.match(show.description ?? "", /openui:\/\/system-prompt/);
     const res = await client.readResource({ uri: "openui://system-prompt" });

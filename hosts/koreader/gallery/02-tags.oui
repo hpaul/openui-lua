@@ -1,0 +1,7 @@
+root = Card([head, tags, words, sep, steps, next])
+head = CardHeader("Tags, steps and buttons", "Gallery, page 2 of 15")
+tags = Card([Tag("success", null, "sm", "success"), Tag("danger", null, "sm", "danger"), Tag("warning", null, "sm", "warning"), Tag("neutral", null, "sm", "neutral")])
+words = TagBlock(["TagBlock", "of", "circled words"])
+sep = Separator()
+steps = Steps([StepsItem("Steps", "numbered"), StepsItem("joined", "by a line"), StepsItem("titles", "and details")])
+next = Buttons([Button("Next page", Action([@ToAssistant("next")]), "primary"), Button("Secondary", Action([@ToAssistant("next")]), "secondary"), Button("Tertiary", Action([@ToAssistant("next")]), "tertiary")])

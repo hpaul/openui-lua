@@ -70,7 +70,9 @@ drops its oldest one-try item.
                                             -- `id`; "edit": Claude writes an edit
                                             -- of page `id`; both come through
                                             -- listen(). "agent": the agent in the
-                                            -- user's session got it (id nil)
+                                            -- user's session got it (id nil);
+                                            -- "queued": no Claude session is
+                                            -- connected, the bridge keeps it (id nil)
       on_error = function(message, status) end, -- it failed; nothing follows.
                                             -- status: the reply's HTTP status
                                             -- (409: Claude is already answering),
@@ -81,9 +83,10 @@ drops its oldest one-try item.
 ask() posts the page to POST /kobo/ask (the tablet asks by itself once the
 user underlined their writing, or wrote and the pen left, or a press on an
 answer page). The bridge
-answers "page <id>" or "edit <id>" once Claude starts writing, or "agent"
-when an agent that listens took it, which may take a while
-(ASK_TIMEOUT). Exactly one of on_started and on_error is called, unless
+answers "page <id>" or "edit <id>" once Claude starts writing, "agent"
+when an agent (a listening call, or the user's Claude Code session over
+its channel) took it, which may take a while (ASK_TIMEOUT), or "queued"
+when no Claude session is connected (the bridge gives it to the next one). Exactly one of on_started and on_error is called, unless
 cancel() comes first.
 
 listen(), outbox() and ask() take `request` (stream.get or stream.post by
@@ -786,11 +789,12 @@ end
 -- ---------------------------------------------------------------------------
 
 --- The bridge's reply to an ask: "page <id>" gives id, "page"; "edit <id>"
---- gives id, "edit" (Claude edits page `id`); "agent" gives nil, "agent".
---- Anything else gives nil.
+--- gives id, "edit" (Claude edits page `id`); "agent" gives nil, "agent";
+--- "queued" gives nil, "queued". Anything else gives nil.
 function M.ask_reply(text)
   if type(text) ~= "string" then return nil end
   if text:match("^agent%s*$") then return nil, "agent" end
+  if text:match("^queued%s*$") then return nil, "queued" end
   local how, id = text:match("^(%l+) (%S+)%s*$")
   if (how == "page" or how == "edit") and #id <= 64 then return id, how end
   return nil

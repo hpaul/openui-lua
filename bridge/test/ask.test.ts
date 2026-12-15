@@ -1,3 +1,6 @@
+// SKIPPED (OWN_CLAUDE_GONE): the bridge's own Claude no longer answers asks;
+// delete this file with ask.ts. Routing is tested in channel.test.ts.
+//
 // POST /kobo/ask end to end inside the bridge: the claude-code source with the
 // fake `claude` (test/fake-claude.ts), the live answer page on /kobo/listen,
 // the page history, the conversation and the event log; presses on answer
@@ -19,7 +22,7 @@ import { memoryEventLog } from "../src/events.ts";
 import { CARD_MAX_W, cardWidth, LAYOUT_FENCE, WIDE_CONTENT } from "../src/marks.ts";
 import { pagesResult, WIDE_CARDS } from "../src/mcp.ts";
 import { Tablet } from "../src/tablet.ts";
-import { alive, ANSWER, config, FAKE, inputOf, mcpClient, PNG, proxyTo, readRuns, serve, tabletOptions, until } from "./harness.ts";
+import { alive, ANSWER, config, FAKE, inputOf, mcpClient, OWN_CLAUDE_GONE, PNG, proxyTo, readRuns, serve, tabletOptions, until } from "./harness.ts";
 
 let dir: string;
 let logFile: string;
@@ -121,7 +124,7 @@ const runs = () => readRuns<{ argv: string[]; input: string; pid: number }>(logF
 /** What the tablet sends when it asks by itself: the user wrote and lifted the pen, with the room left below. */
 const AUTO = { auto: true, change: "ink", space: { lines: 7, px: 240, width: 560 } };
 
-describe("POST /kobo/ask", () => {
+describe("POST /kobo/ask", { skip: OWN_CLAUDE_GONE }, () => {
   it("answers with the page id once Claude writes; the page streams live to the tablet", async () => {
     env["FAKE_CLAUDE_DELAY_MS"] = "150";
     const res = await ask("u-1");
@@ -301,7 +304,7 @@ describe("POST /kobo/ask", () => {
   });
 });
 
-describe("an ask from the canvas", () => {
+describe("an ask from the canvas", { skip: OWN_CLAUDE_GONE }, () => {
   it("asks for a new page placed beside the writing, with the region's width; the log says canvas", async () => {
     await answered(ask("u-1", { ...AUTO, canvas: true }), 0);
     const ev = events.events().find((e) => e["ev"] === "ask");
@@ -362,7 +365,7 @@ describe("an ask from the canvas", () => {
   });
 });
 
-describe("the bridge's Claude asks for a wide card (openui-layout block)", () => {
+describe("the bridge's Claude asks for a wide card (openui-layout block)", { skip: OWN_CLAUDE_GONE }, () => {
   /** Claude's answer is `text`, streamed `chunk` characters at a time. */
   function answerWith(name: string, text: string, chunk = 40) {
     const file = join(dir, name);
@@ -505,7 +508,7 @@ describe("the bridge's Claude asks for a wide card (openui-layout block)", () =>
   });
 });
 
-describe("a page answers whoever wrote it", () => {
+describe("a page answers whoever wrote it", { skip: OWN_CLAUDE_GONE }, () => {
   it("a press on an answer page is the next turn: the session is resumed, the answer streams as a new page", async () => {
     const a = await answered(ask("u-1"), 0);
     const sid = argOf(runs().at(-1)!.argv, "--session-id");
@@ -581,7 +584,7 @@ describe("a page answers whoever wrote it", () => {
   });
 });
 
-describe("new document", () => {
+describe("new document", { skip: OWN_CLAUDE_GONE }, () => {
   it("from the tablet: the bridge drops its history, the asks and the session; the next Ask is a new conversation", async () => {
     await answered(ask("u-1"), 0);
     const a2 = await answered(press(tablet.asks[0]!.answer!, "Again"), 1);

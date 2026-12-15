@@ -17,7 +17,7 @@ You need:
 - A Kobo with a pen. The project is built on a Kobo Libra Colour with the Kobo Stylus 2. NickelMenu, which starts KOReader, works on Kobo firmware 4.x only (see the [NickelMenu page](https://pgaskin.net/NickelMenu/)).
 - A Mac on the same Wi-Fi network as the Kobo.
 - Node.js 24 or newer.
-- Claude Code or Claude Desktop.
+- Claude Code, signed in with a claude.ai account or a Console API key. Claude Desktop can draw on the tablet too, but Claude Code is the way to answer the pen (see below).
 
 ### Commands
 
@@ -49,6 +49,34 @@ In Claude Desktop, add this to `~/Library/Application Support/Claude/claude_desk
 ```
 
 The MCP client starts the bridge itself. The bridge also listens on port 8787 for the Kobo. Details: [bridge/README.md](bridge/README.md).
+
+### Start Claude Code with the channel flag
+
+When you write on the tablet and underline, the question goes to your own Claude Code session. The bridge does not call Claude by itself. For Claude Code to receive it while it sits idle, start the session like this:
+
+```sh
+claude --dangerously-load-development-channels server:openui-tablet
+```
+
+- The first time, Claude Code shows a warning. Choose **I am using this for local development**.
+- Channels are a research preview in Claude Code, and the flag may change. Use an interactive session (not `claude -p`). On a Team or Enterprise plan, an admin must enable channels first. See the [Claude Code channels docs](https://code.claude.com/docs/en/channels).
+- Start Claude Code this way each time you want to answer the tablet. A session started with plain `claude` can still draw pages. It gets the pen's questions only while it waits in `wait_for_action` or `ask`.
+- The Kobo shows `Waiting: connect a Claude session (openui-tablet)` when no session can take the question. It is kept until a session connects or an agent calls `wait_for_action`.
+- Claude Desktop has no channels. A question waits until a chat there calls `wait_for_action`.
+
+### Use the pen
+
+| Pen | Result |
+| --- | --- |
+| Write, then underline it | Asks Claude. The answer appears under your writing. The underline can have curled ends and a gentle arc. |
+| Write a little more close to the answer (within about 12 mm), then underline again | Claude writes the answer again, in place. |
+| Circle a follow-up or button (or tap it) | Chooses it. |
+| Strike a card or item | Removes it. |
+| Scribble over ink | Rubs it out. |
+
+In Tools > OpenUI settings, "Answer when I" is `Underline` (default) or `Pause` (Claude is asked when the pen has been away a moment). "Open the canvas when KOReader starts" is on by default.
+
+Cards fit their content, up to 800 px wide. Claude can ask for a wider card, up to the full screen. Emoji are drawn in black and white (Noto Emoji), because the screen has no colour.
 
 ## The library
 

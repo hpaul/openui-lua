@@ -42,13 +42,18 @@ A, the app (hosts/koreader/paper_app.lua), gives:
 
 Underline (trigger "underline"). Each kept group of free ink is checked
 with eink.pen's underline against the newest writing before it: the
-strokes of the last group that was not an underline (as far as they are
-still on the sheet), else all the sheet's other free ink. An underline
-makes the sheet pending (paper.auto), and the next AUTO_TICK asks about
-it, with "underline": true; on the canvas, when the writing already has an
-answer card, also "replace": that card's id (rethink in place: the bridge
-has Claude write the whole answer again as an edit of it). The underline
-stays as ink.
+strokes of the last group that was writing (eink.pen is_writing: not an
+underline, not a flat dash), as far as they are still on the sheet, with
+the rest of their line of writing over the underline (the other free
+strokes sharing LINE_SHARE of their height and centred over the line: a
+word written in several groups, "Yes" then "?"); else all the sheet's
+other free ink. An underline makes the sheet pending (paper.auto), and the
+next AUTO_TICK asks about it, with "underline": true; on the canvas, when
+the writing already has an answer card, also "replace": that card's id
+(rethink in place: the bridge has Claude write the whole answer again as
+an edit of it). A second underline within DOUBLE_UNDERLINE s of the last
+one, with no writing between (a double underline), asks nothing more. The
+underline stays as ink.
 
 One ask at a time for the whole app (the bridge session's r.asking). On the
 canvas each live card has its own asker (koreader.canvas.live); a card whose
@@ -71,7 +76,7 @@ local epen = require("eink.pen")
 local UIManager = require("ui/uimanager")
 local time = require("ui/time")
 
-local floor = math.floor
+local floor, min, max = math.floor, math.min, math.max
 
 local M = {}
 
@@ -79,6 +84,8 @@ M.AUTO_ASK_PAUSE = 1.5 -- s without any pen frame (hovering included) after new 
 M.READING_SIGN = 0.3 -- s after the pen left: the pen scribble starts where the answer will go
 M.AUTO_TICK = 0.1 -- s between looks at the pen while new writing waits to be asked about
 M.RESEND = 30 -- s: after a press is sent, further presses on its page wait this long
+M.DOUBLE_UNDERLINE = 3 -- s: an underline this soon after the last one, no writing between, is the same one
+M.LINE_SHARE = 0.5 -- a stroke on the newest writing's line shares this much of the shorter one's height
 
 local function now() return time.to_s(time.monotonic()) end
 
@@ -98,6 +105,7 @@ function M.new(opts)
   -- Auto-answer: one state per page on show (koreader.paper).
   self.auto = opts.auto and paper.auto{ pause = M.AUTO_ASK_PAUSE, sign = M.READING_SIGN, trigger = opts.trigger } or nil
   self.fresh = nil -- the strokes of the newest writing (see "Underline")
+  self.underlined = nil -- when the last underline of that writing came (s, monotonic)
   return self
 end
 
@@ -117,6 +125,22 @@ function Asker:writingBefore(strokes)
     for _, st in ipairs(free) do
       if not new[st] then list[#list + 1] = st end
     end
+  else
+    -- The rest of its line of writing over the underline (see "Underline").
+    local x, y, w, h = epen.bounds(list)
+    local lx, _, lw = epen.bounds({ strokes[#strokes] })
+    local n, mine = #list, {}
+    for i = 1, n do mine[list[i]] = true end
+    for _, st in ipairs(free) do
+      if lx and not new[st] and not mine[st] then
+        local sx, sy, sw, sh = epen.bounds({ st })
+        local mid = sx and sx + sw / 2
+        if mid and mid >= lx and mid <= lx + lw then
+          local share = min(y + h, sy + sh) - max(y, sy)
+          if share > 0 and share >= M.LINE_SHARE * min(h, sh) then list[#list + 1] = st end
+        end
+      end
+    end
   end
   local x, y, w, h = epen.bounds(list)
   return x and { x = x, y = y, w = w, h = h } or nil
@@ -133,8 +157,16 @@ function Asker:wrote(w)
   local strokes = type(w) == "table" and type(w.strokes) == "table" and w.strokes or nil
   local under = false
   if a.trigger == "underline" and strokes then
-    under = epen.underline(strokes, self:writingBefore(strokes))
-    if under then self.log("the user underlined their writing: asking") else self.fresh = strokes end
+    local line, t = epen.underline(strokes, self:writingBefore(strokes)), now()
+    if line and self.underlined and t - self.underlined <= M.DOUBLE_UNDERLINE then
+      self.underlined = t
+      self.log("a second underline of the same writing: asked once")
+    elseif line then
+      under, self.underlined = true, t
+      self.log("the user underlined their writing: asking")
+    elseif epen.is_writing(strokes) then
+      self.fresh, self.underlined = strokes, nil
+    end
   end
   if a:wrote(under) == "cancel" then
     local r = self.A.remote
@@ -304,7 +336,7 @@ function Asker:ask(ev, auto)
     page = page.id, action = ev ~= nil, auto = auto == true, body = body, wait = ev ~= nil,
     on_started = function(id, how)
       if state() then state():started() end
-      if how ~= "agent" and how ~= "edit" then A:answerPage(id) end
+      if how == "page" then A:answerPage(id) end
       A:updateReading()
       A:dirtyStatus()
     end,

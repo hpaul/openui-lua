@@ -13,6 +13,8 @@ of its own, which is then asked about like a blank paper page.
                                  -- nearest within its reach, or nil
   IC.takes(page, o)              -- whether an ink card takes new writing near it
                                  -- (o.tilted, o.linked, o.answered: see below)
+  IC.onto(cards, box, tol)       -- which card ink written from empty canvas
+                                 -- belongs to (see "Touching a card"), or nil
   IC.normalize(strokes, pad)     -- moves the strokes (in place) so their box
                                  -- starts at (pad, pad); returns the move dx, dy
                                  -- and the card size w, h (ink box + pad round it)
@@ -26,6 +28,13 @@ keeps strokes in one pen group) or LINE_REACH line heights of the card's
 own writing (eink.inkmap's line height estimate), whichever is larger. So a
 next word on the same line and the next line of a paragraph join the card,
 and writing a few lines further away starts a new card.
+
+Touching a card. Ink that starts on empty canvas but whose box (grown by
+`tol`, the pen-down tolerance round a card) overlaps a card's box is that
+card's ink, not a new ink card: a strike, scribble, circle or underline
+that starts just outside a card acts on it. It goes to the card it overlaps
+most (by area; a later card in `cards`, the one on top when they are given
+bottom to top, wins a tie). Only ink that touches no card starts a card.
 
 Tuned on the user's real Kobo ink (tests/fixtures/ink/kobo-real.lua, six
 pages written in the paper app): every page, fed stroke by stroke in
@@ -97,6 +106,26 @@ function IC.pick(cards, box)
       local d = gap(b, box)
       local r = finite(c.reach) and c.reach or IC.T.REACH
       if d <= r and (not bd or d < bd) then best, bd = c, d end
+    end
+  end
+  return best and best.id or nil
+end
+
+local function good_box(b)
+  return type(b) == "table" and finite(b.x) and finite(b.y) and finite(b.w) and finite(b.h)
+end
+
+function IC.onto(cards, box, tol)
+  if type(cards) ~= "table" or not good_box(box) then return nil end
+  tol = finite(tol) and max(0, tol) or 0
+  local x0, y0, x1, y1 = box.x - tol, box.y - tol, box.x + box.w + tol, box.y + box.h + tol
+  local best, most
+  for _, c in ipairs(cards) do
+    local b = type(c) == "table" and c.box
+    if good_box(b) then
+      local w = min(x1, b.x + b.w) - max(x0, b.x)
+      local h = min(y1, b.y + b.h) - max(y0, b.y)
+      if w > 0 and h > 0 and (not most or w * h >= most) then best, most = c, w * h end
     end
   end
   return best and best.id or nil

@@ -90,6 +90,24 @@ export const DEFAULTS = {
 export type Effort = "low" | "medium" | "high" | "xhigh" | "max";
 const EFFORTS: readonly Effort[] = ["low", "medium", "high", "xhigh", "max"];
 
+/**
+ * Whether a stdio front pushes the tablet's asks to its client as Claude Code channel events (BRIDGE_CHANNEL,
+ * channel.ts): "auto" (unset) when the `claude` command that started it loads this server as a development channel
+ * (stdio.ts channelSession), "on" always, "off" never.
+ */
+export type ChannelSetting = "auto" | "on" | "off";
+const CHANNEL_SETTINGS: readonly ChannelSetting[] = ["auto", "on", "off"];
+
+/** BRIDGE_CHANNEL as a setting. Throws an Error with a message for the user. */
+export function channelSetting(raw: string | undefined): ChannelSetting {
+  if (raw === undefined || raw === "") return "auto";
+  const v = raw.toLowerCase();
+  if (v === "1" || v === "true") return "on";
+  if (v === "0" || v === "false") return "off";
+  if ((CHANNEL_SETTINGS as readonly string[]).includes(v)) return v as ChannelSetting;
+  throw new Error(`BRIDGE_CHANNEL must be one of ${CHANNEL_SETTINGS.join(", ")} (or 1, 0)`);
+}
+
 export type SourceName = "api" | "claude-code" | "fake";
 const SOURCES: readonly SourceName[] = ["api", "claude-code", "fake"];
 
@@ -112,6 +130,8 @@ export interface Config {
   pageCps: number;
   pageChunk: number;
   eventsFile: string;
+  /** The stdio front's channel pushes (BRIDGE_CHANNEL). */
+  channel: ChannelSetting;
 }
 
 function positiveInt(name: string, fallback: number): number {
@@ -186,5 +206,6 @@ export function loadConfig(argv: readonly string[]): Config {
     pageCps: positiveInt("BRIDGE_PAGE_CPS", DEFAULTS.pageCps),
     pageChunk: positiveInt("BRIDGE_PAGE_CHUNK", DEFAULTS.pageChunk),
     eventsFile: process.env["BRIDGE_EVENTS_FILE"] || EVENTS_FILE,
+    channel: channelSetting(process.env["BRIDGE_CHANNEL"]),
   };
 }

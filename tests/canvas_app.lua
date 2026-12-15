@@ -40,7 +40,11 @@
 --     pen is away; an underline (real pen input) asks at once; writing under
 --     the answered question joins its ink card; underlined again it asks
 --     with "replace" and the edit redraws the same answer card; in pause
---     mode an answered ink card still takes no new writing.
+--     mode an answered ink card still takes no new writing;
+--   - ink that starts just outside a card (user, 16 Dec): a strike, a
+--     scribble and a lens begun left of an answer card act on that card (no
+--     new ink card on top of it); writing that touches no card is an ink
+--     card under the card its paper overlaps.
 --
 -- Usage: luajit tests/canvas_app.lua   or   lua tests/canvas_app.lua
 
@@ -1008,6 +1012,26 @@ section(function() -- writing waits however long the pen is away; an underline a
   underline_off()
 end)
 
+section(function() -- a dot kept on empty canvas joins the word's ink card but is no new writing (as on a card)
+  local app = new_app({ { "ink-d", 60, 60 } })
+  local c = S.get(app.store.scene, "ink-d")
+  local wrote = 0
+  local w0 = app.wrote
+  function app.wrote(self, id, w)
+    wrote = wrote + 1
+    return w0(self, id, w)
+  end
+  local n0 = #c.page.ink
+  app.target = "canvas"
+  local dot = { { { x = c.x + 100, y = c.y + c.h + 20, w = 3 } } }
+  app:inkOnCanvas(dot, { kind = "tap", x = dot[1][1].x, y = dot[1][1].y })
+  ok("a dot on empty canvas joins the ink card", #c.page.ink == n0 + 1 and S.count(app.store.scene) == 1)
+  ok("and is no new writing (the underline judges the word, not the dot)", wrote == 0, wrote)
+  app:inkOnCanvas({ { { x = c.x + 40, y = c.y + c.h + 20, w = 3 }, { x = c.x + 160, y = c.y + c.h + 40, w = 3 } } },
+    { kind = "writing" })
+  ok("writing there still is", wrote == 1, wrote)
+end)
+
 section(function() -- pause mode keeps today's behaviour: an answered ink card takes no new writing
   settings.autoAsk = function() return true end
   local app = new_app({ { "ink-p", 60, 60 } })
@@ -1265,6 +1289,99 @@ section(function()
     end
   end
   ok("every tap kind but write was tried", done.choose and done.toggle and done.slide and done.follow and done.press)
+end)
+
+-- Ink that starts just outside a card (user, 16 Dec): a group decided on
+-- empty canvas whose ink touches a card is that card's ink, decided there; a
+-- new ink card never covers another card.
+local FOLLOW = 'root = Card([t, f])\nt = TextContent("Some answer text.")\nf = FollowUpBlock([a, b])\n'
+  .. 'a = FollowUpItem("Gift ideas under 20?")\nb = FollowUpItem("A simple Christmas menu?")\n'
+
+section(function()
+  local app = new_app({ { "ans", 60, 60, kind = "claude", text = FOLLOW, ink = {} } })
+  function app.cardPNG(_, id) return "PNG:" .. tostring(id) end
+  local c = S.get(app.store.scene, "ans")
+  c.page.answer = true
+  local s = app.live:get("ans").sheet
+  app.cache:render(c)
+  local rows = {}
+  for _, it in ipairs(s.view.items) do
+    if it.tap == "follow" then rows[#rows + 1] = it end
+  end
+  ok("outside: the answer has two follow-up rows", #rows == 2, #rows)
+  local function ink_n()
+    local sh = app.live:sheetOf("ans")
+    sh:stash()
+    return #c.page.ink
+  end
+  local function settle()
+    app.pen.frame_at = nil
+    K.advance(1)
+  end
+  -- A strike from 20 px left of the card across the first follow-up's text.
+  local r = rows[1]
+  local ry = r.y + r.h / 2
+  local x0, y = on_card(app, c, -20, ry)
+  local x1 = on_card(app, c, r.x + 200, ry)
+  pen_contact(app, "ink", line_pts(x0, y, x1, y + 2))
+  settle()
+  ok("outside: a strike that starts left of the card makes no new card", S.count(app.store.scene) == 1,
+    S.count(app.store.scene))
+  ok("outside: the strike is the answer card's ink", ink_n() == 1, ink_n())
+  -- A scribble over it, also starting outside the card, scrubs it out there.
+  local zig = {}
+  for i = 0, 8 do
+    local zx = (i % 2 == 0) and x0 - 4 or x1 + 4
+    zig[#zig + 1] = { zx, y - 12 + i * 3 }
+  end
+  local pts = {}
+  for i = 2, #zig do
+    local seg = line_pts(zig[i - 1][1], zig[i - 1][2], zig[i][1], zig[i][2])
+    for k = (i == 2) and 1 or 2, #seg do pts[#pts + 1] = seg[k] end
+  end
+  pen_contact(app, "ink", pts)
+  settle()
+  ok("outside: a scribble that starts outside the card scrubs the strike", ink_n() == 0
+    and S.count(app.store.scene) == 1, ink_n())
+  -- A lens round the second follow-up, its left tip 20 px left of the card: it follows.
+  r = rows[2]
+  local cx, cy = on_card(app, c, r.x + r.w / 2, r.y + r.h / 2)
+  local left = on_card(app, c, -20, 0)
+  local a, b = cx - left, 40 -- a lens about 360 x 80 px: a loop round the row's line of text
+  local lens = {}
+  for k = 0, 60 do
+    local th = math.pi + 2 * math.pi * 1.05 * k / 60
+    local sy = math.sin(th)
+    lens[#lens + 1] = { cx + a * math.cos(th), cy + b * sy * math.abs(sy) ^ 0.3 }
+  end
+  ok("outside: the lens is on the screen", lens[1][1] >= app.vrect.x and cx + a < app.vrect.x + app.vrect.w,
+    lens[1][1] .. " " .. (cx + a))
+  local asks = #K.streams.asks
+  K.advance(asker_resend + 1)
+  pen_contact(app, "ink", lens)
+  settle()
+  ok("outside: a lens that starts outside the card follows the follow-up",
+    #K.streams.asks == asks + 1 or app.remote:pressWaits(), #K.streams.asks)
+  ok("outside: the lens makes no card and keeps no ink", S.count(app.store.scene) == 1 and ink_n() == 0, ink_n())
+  -- A word written left of the card, not touching it: a new ink card, under the answer card.
+  app.cam.x = c.x - 200
+  app.viewer:recompose()
+  local wx, wy = on_card(app, c, -20 - 8 - 60, 20)
+  local word = {}
+  for i = 0, 5 do word[#word + 1] = { wx - 10 * (5 - i), wy + ((i % 2 == 0) and 30 or 0) } end
+  pen_contact(app, "ink", word)
+  settle()
+  local ink
+  for _, k in ipairs(app.store.scene.cards) do
+    if k.id ~= "ans" then ink = k end
+  end
+  ok("outside: writing that touches no card is a new ink card", ink ~= nil and ink.page.kind == "blank"
+    and ink_n() == 0)
+  ok("outside: the new ink card overlaps the answer card (its smallest width)", ink and G.overlaps(ink, c))
+  ok("outside: and lies under it, so it covers nothing", ink and S.z(app.store.scene, ink.id)
+    < S.z(app.store.scene, "ans"))
+  local hx, hy = on_card(app, c, 4, 4)
+  ok("outside: a pen down on the answer card there still hits the answer", app:cardAt(hx, hy) == "ans")
 end)
 
 T.done()

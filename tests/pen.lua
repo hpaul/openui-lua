@@ -753,6 +753,38 @@ do
   ok("e2e: a tap on Send sends the form", sent and sent.humanFriendlyMessage ~= nil)
 end
 
+-- Circling a follow-up: a lens drawn round a FollowUpItem row of a real layout
+do
+  local env = {
+    x = 0, y = 0, width = 600,
+    text_width = function(s, role) return #s * T.type[role].size * 0.5 end,
+    line_height = function(role) return math.floor(T.type[role].size * 1.3) end,
+  }
+  local s = openui.session{ library = CHAT }
+  s:push('root = Card([t, f])\nt = TextContent("Some answer text.")\nf = FollowUpBlock([a, b])\n'
+    .. 'a = FollowUpItem("Gift ideas under 20?")\nb = FollowUpItem("A simple Christmas menu?")\n')
+  s:finish()
+  local items = layout.build(s:root(), env).items
+  local second
+  for _, it in ipairs(items) do
+    if it.tap == "follow" and it.text == "A simple Christmas menu?" then second = it end
+  end
+  ok("the follow-up rows are laid out", second ~= nil)
+  if second then
+    -- A lens about 540 x 90 px, pointed at both ends, a little more than one turn.
+    local cx, cy, pts = second.x + 300, second.y + second.h / 2, {}
+    for k = 0, 40 do
+      local th = 2 * pi * 1.05 * k / 40
+      local sy = sin(th)
+      pts[#pts + 1] = { cx + 270 * cos(th), cy + 45 * sy * math.abs(sy) ^ 0.3 }
+    end
+    local a, g = pen.decide({ stroke(pts) }, items)
+    ok("a lens round a follow-up is a circle", g and g.kind == "circle", g and g.kind)
+    ok("circling a follow-up sends its text", a and a.kind == "follow" and a.text == "A simple Christmas menu?",
+      a and a.kind)
+  end
+end
+
 -- Underline to ask (pen.underline) --------------------------------------------
 
 do
@@ -791,6 +823,61 @@ do
   ok("underline: odd input is none, never an error", pen.underline(nil, box) == false
     and pen.underline({ {} }, box) == false and pen.underline({ { { x = "a" } } }, box) == false
     and pen.underline({ line(20, 33, 58, 33) }, { x = "a", y = 1, w = 2, h = 3 }) == false)
+
+  -- Natural handwriting (user, 16 Dec): curled ends, a gentle arc, two lines.
+  ok("underline: the tolerances are named", (U.hook or 0) > 0 and (U.hook_turn or 0) > 0 and (U.arc or 0) > 0
+    and (U.drop or 0) > 0 and (U.writing or 0) > 0)
+  local function path(pts) return stroke(pts, 3) end
+  ok("underline: a hook at the start and a tail at the end",
+    pen.underline({ path({ mm(23, 34.5), mm(20.5, 32.5), mm(22, 32.6), mm(58, 33), mm(60, 32.6), mm(58.5, 31) }) }, box)
+    == true)
+  local function bow(x0, x1, y, sag)
+    local pts = {}
+    for i = 0, 20 do
+      local u = i / 20
+      pts[#pts + 1] = mm(x0 + (x1 - x0) * u, y - 4 * sag * u * (1 - u))
+    end
+    return path(pts)
+  end
+  ok("underline: a gentle arc", pen.underline({ bow(20, 58, 33.5, 1.8) }, box) == true)
+  ok("underline: a gentle sag", pen.underline({ bow(20, 58, 32, -1.8) }, box) == true)
+  ok("underline: a deep arc stays ink", pen.underline({ bow(20, 58, 35, 9) }, box) == false)
+  ok("underline: a hooked short dash stays ink",
+    pen.underline({ path({ mm(23, 34.5), mm(20.5, 32.5), mm(22, 32.6), mm(28, 33) }) }, box) == false)
+  ok("underline: a hooked line through the letters is none",
+    pen.underline({ path({ mm(23, 29.5), mm(20.5, 27.5), mm(22, 27.6), mm(58, 27.6) }) }, box) == false)
+  ok("underline: a double underline in the writing's own group", pen.underline({ writing[1], writing[2],
+    line(20, 32, 58, 32), line(20, 34, 58, 34) }) == true)
+  ok("underline: two lines in a group of their own", pen.underline({ line(20, 32, 58, 32), line(20, 34, 58, 34) }, box)
+    == true)
+  ok("is_writing: words are, a dash is not", pen.is_writing(writing) == true
+    and pen.is_writing({ line(20, 33, 28, 33) }) == false and pen.is_writing(nil) == false)
+  ok("underline: a line under a line underlines no writing", pen.underline({ line(20, 33, 58, 33) },
+    { x = 20 * MM, y = 30 * MM, w = 38 * MM, h = 0.5 * MM }) == false)
+
+  -- The user's real strokes (tests/kobo_underline.lua): "Yes ?" and two wavy lines under it.
+  local real = dofile(TESTS .. "/kobo_underline.lua").strokes()
+  local yes = {}
+  for i = 3, 8 do yes[#yes + 1] = real[i] end
+  local rx, ry, rw, rh = pen.bounds(yes)
+  local ybox = { x = rx, y = ry, w = rw, h = rh }
+  ok("real: the first wavy line under \"Yes ?\" is an underline", pen.underline({ real[9] }, ybox) == true)
+  ok("real: the second, lower and more arched, is one too", pen.underline({ real[10] }, ybox) == true)
+  ok("real: both in one group are one underline", pen.underline({ real[9], real[10] }, ybox) == true)
+  local function moved(st, dy)
+    local out = {}
+    for i, p in ipairs(st) do out[i] = { x = p.x, y = p.y + dy, w = p.w, t = p.t } end
+    return out
+  end
+  ok("real: the same line through the letters is crossing out, no underline",
+    pen.underline({ moved(real[9], -110) }, ybox) == false)
+  ok("real: the second line above, under the first one, underlines no writing",
+    pen.underline({ real[2] }, (function()
+      local x, y, w, h = pen.bounds({ real[1] })
+      return { x = x, y = y, w = w, h = h }
+    end)()) == false)
+  ok("real: a short piece of the line stays ink", pen.underline({ { real[9][1], real[9][2], real[9][3], real[9][4],
+    real[9][5], real[9][6], real[9][7], real[9][8], real[9][9], real[9][10], real[9][11], real[9][12] } }, ybox) == false)
 end
 
 S.done()

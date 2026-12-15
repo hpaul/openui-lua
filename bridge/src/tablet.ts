@@ -41,10 +41,24 @@
 //
 // An agent "listens" while one of its ask or wait_for_action calls is under
 // way, or one ended less than agentGraceMs ago (an agent that loops between
-// calls). While it listens, the user's asks, and a press on an answer page, go
-// to it as an action of type "ask" (toAgent) instead of to the bridge's own
-// Claude; one that finds no call under way waits up to agentPickupMs for the
-// next one, and then goes to the bridge's Claude after all.
+// calls). Who answers the user's ask, or a press on an answer page (routeAsk,
+// in this order):
+//   1. a listening agent, as an action of type "ask" (toAgent); one that
+//      finds no call under way waits up to agentPickupMs for the next one;
+//   2. else the Claude Code channel session that was active last (channel.ts):
+//      the same action, pushed as a channel event while the session may sit
+//      idle at its prompt; the agent's edit_page on that page answers it;
+//   3. else it is queued: the next channel session that opens, or the next
+//      wait_for_action, gets it, and the tablet hears "queued" (it says it
+//      waits for a Claude session).
+// An edit_page that answers an ask given to a channel session or an agent
+// (answering) goes out as an answer (X-OpenUI-Kind: answer): a blank page
+// it writes on becomes an answer page, so presses on it go out as asks and
+// come back here through routeAsk, like an underline. Any other edit_page
+// is an agent's edit, and presses on agent pages stay actions.
+// The bridge's own Claude (ask.ts) no longer answers asks. A press on an
+// agent's own page that no call waits for goes to the channel session too
+// (else it stays unread for the next wait_for_action, as before).
 //
 // newDocument() starts afresh (the user's hold on ✕ on the tablet, or
 // new_document from an agent): the history, the asks and the page on show
@@ -53,6 +67,7 @@
 // on its next connect.
 
 import type { ServerResponse } from "node:http";
+import { Channels } from "./channel.ts";
 import type { EventLog } from "./events.ts";
 import type {
   AskAction,
@@ -452,6 +467,12 @@ export class Tablet {
   private agentEnded = Number.NEGATIVE_INFINITY;
   /** Asks for a listening agent that no call has taken yet. */
   private agentAsks: Array<{ action: ReceivedAction; take: () => void }> = [];
+  /** The Claude Code channel sessions whose fronts have their stream open (channel.ts). */
+  readonly channels = new Channels<ReceivedAction>();
+  /** Asks that came while no agent listened and no channel session was open, oldest first (routeAsk). */
+  private channelQueue: ReceivedAction[] = [];
+  /** Asks given to a channel session or an agent, by the page whose edit answers them (answering, answeredOn). */
+  private channelPending = new Map<string, { page: string; at: Date; via: "channel" | "agent" }>();
   /** Per live page or edit id: the listeners to wake on new text, and what to do if a newer page comes first. */
   private wake = new Map<string, Set<() => void>>();
   private onReplaced = new Map<string, (why: string) => void>();
@@ -555,7 +576,11 @@ export class Tablet {
       w.resolve({ kind: "action", action: received });
       given = true;
     }
-    if (!given) this.unread.push(received);
+    if (given) return;
+    // Nobody waits and no agent loops between calls: the channel session that was active last gets the press.
+    const s = this.agentListening ? undefined : this.channels.target();
+    if (s && this.pushTo(s, received)) return;
+    this.unread.push(received);
   }
 
   /** POST /kobo/page: a change the user made on a page of the tablet's document. */
@@ -867,7 +892,9 @@ export class Tablet {
    * when no tablet takes it within connectWaitMs (the edit stays queued), or does not confirm it.
    */
   async editPage(rec: PageRecord, text: string, by: string, signal?: AbortSignal): Promise<EditResult> {
-    const edit = this.queueEdit(rec, text, by, false);
+    // An edit that answers the user's ask is an answer (see the top of the file).
+    const edit = this.queueEdit(rec, text, by, this.channelPending.has(rec.id));
+    this.answeredOn(rec.id, by);
     const streamMs = (Array.from(edit.text).length / this.opts.cps) * 1000;
     const applied = { done: this.applied.get(edit.id)!.promise, ms: this.opts.ackSlackMs };
     const r = await this.delivered(edit.id, streamMs + this.opts.ackSlackMs, signal, applied);
@@ -1035,47 +1062,10 @@ export class Tablet {
    */
   toAgent(r: KoboAsk, from: string, signal: AbortSignal): Promise<boolean> {
     this.seen(from);
-    const action: ReceivedAction = {
-      page: r.page,
-      type: "ask",
-      humanFriendlyMessage: r.action ? r.action.humanFriendlyMessage : "Ask",
-      params: r.action?.params ?? {},
-      formState: r.formState ?? {},
-      ink: r.fieldInk ?? [],
-      receivedAt: new Date(),
-      ask: { kind: r.kind },
-    };
-    if (r.action?.formName !== undefined) action.formName = r.action.formName;
-    if (r.png !== undefined) action.pagePng = r.png;
-    if (r.canvas) action.ask!.canvas = true;
-    if (r.inkmap !== undefined) action.ask!.inkmap = r.inkmap;
-    if (r.somPng !== undefined) action.ask!.somPng = r.somPng;
-    if (r.number !== undefined) action.ask!.number = r.number;
-    if (r.count !== undefined) action.ask!.count = r.count;
-    if (r.action) action.ask!.press = r.action;
-    if (r.auto) action.ask!.auto = true;
-    if (r.underline) action.ask!.underline = true;
-    const replacing = this.replaceOf(r);
-    if (replacing) action.ask!.replace = replacing.id;
-    if (r.space) action.ask!.space = r.space;
+    const { action, record: recordAs } = this.askAction(r);
     const record = () => {
-      const rec = this.applyReport(r);
-      rec.askedAt = new Date();
-      if (r.formState !== undefined) this.formState = r.formState;
-      this.opts.log.write("ask", {
-        page: r.page,
-        kind: r.kind,
-        at: r.number !== undefined && r.count !== undefined ? `${r.number}/${r.count}` : undefined,
-        png: r.png !== undefined ? kb(r.png) : undefined,
-        action: r.action?.type,
-        message: r.action?.humanFriendlyMessage,
-        ink: r.fieldInk && r.fieldInk.length > 0 ? `${r.fieldInk.length} ink image${r.fieldInk.length === 1 ? "" : "s"}` : undefined,
-        auto: r.auto ? true : undefined,
-        underline: r.underline ? true : undefined,
-        replace: replacing?.id,
-        lines: r.space?.lines,
-        to: "agent",
-      });
+      recordAs("agent");
+      this.answering(action, "agent");
     };
     const w = this.waiters.values().next().value;
     if (w) {
@@ -1113,6 +1103,164 @@ export class Tablet {
       signal.addEventListener("abort", onAbort, { once: true });
       this.agentAsks.push(item);
     });
+  }
+
+  /**
+   * Routes the user's ask (or a press on an answer page; see the top of the file): to a listening agent (toAgent),
+   * else pushed to the channel session that was active last (channel.ts), else queued for the next agent call or
+   * channel session ("queued": the tablet says it waits for a Claude session). The bridge's own Claude never answers
+   * any more. "cancelled": the tablet dropped the request while it waited for a listening agent.
+   */
+  async routeAsk(r: KoboAsk, from: string, signal: AbortSignal): Promise<"agent" | "channel" | "queued" | "cancelled"> {
+    if (this.agentListening && (await this.toAgent(r, from, signal))) return "agent";
+    if (signal.aborted) return "cancelled";
+    this.seen(from);
+    const { action, record } = this.askAction(r);
+    // Recorded first: the event names the page by its number in the document.
+    const s = this.channels.target();
+    record(s ? "channel" : "queued");
+    if (s && this.pushTo(s, action)) return "channel";
+    this.enqueueAsk(action);
+    return "queued";
+  }
+
+  /** A press on one of Claude's answer pages that came as POST /kobo/action, as the ask it is (the tablet did not know). */
+  pressAsk(a: KoboAction): KoboAsk {
+    const rec = this.record(a.page);
+    const ask: KoboAsk = {
+      page: a.page,
+      kind: "claude",
+      change: "press",
+      ink: rec?.hasInk ?? false,
+      removed: rec?.removed ?? [],
+      formState: a.formState,
+      action: { type: a.type, humanFriendlyMessage: a.humanFriendlyMessage, params: a.params },
+    };
+    if (a.formName !== undefined) ask.action!.formName = a.formName;
+    if (a.pagePng !== undefined) ask.png = a.pagePng;
+    if (a.ink.length > 0) ask.fieldInk = a.ink;
+    if (rec?.koboNumber !== undefined) ask.number = rec.koboNumber;
+    if (rec?.koboCount !== undefined) ask.count = rec.koboCount;
+    return ask;
+  }
+
+  /**
+   * GET /channel of a front's channel session (mcp.ts handleChannel): asks queued for a Claude session go to it now,
+   * oldest first (it is the session active last). Returns the function that closes it.
+   */
+  openChannel(id: string, deliver: (a: ReceivedAction) => boolean): () => void {
+    const close = this.channels.open(id, deliver);
+    this.opts.log.write("channel", { session: id, open: this.channels.size, queued: this.channelQueue.length || undefined });
+    const s = this.channels.target();
+    while (s && this.channelQueue.length > 0) {
+      if (!this.pushTo(s, this.channelQueue[0]!)) break;
+      this.channelQueue.shift();
+    }
+    return () => {
+      close();
+      this.opts.log.write("channel-closed", { session: id, open: this.channels.size });
+    };
+  }
+
+  /** Session `id` sent an MCP request: it is the active one now (channel.ts target). */
+  touchSession(id: string): void {
+    this.channels.touch(id);
+  }
+
+  /** Asks queued for an agent or a channel session, and asks given to a session or an agent that no edit_page answered yet. */
+  get channelState(): { sessions: number; queued: string[]; unanswered: string[] } {
+    return {
+      sessions: this.channels.size,
+      queued: this.channelQueue.map((a) => a.page),
+      unanswered: [...this.channelPending.keys()],
+    };
+  }
+
+  /**
+   * Pushes `a` to channel session `s`; once pushed, an edit_page by an agent on the page it is about (the page to
+   * rewrite, for a rethink) counts as its answer (answeredOn). Logs one "ask-push" line.
+   */
+  private pushTo(s: { id: string; deliver: (a: ReceivedAction) => boolean }, a: ReceivedAction): boolean {
+    if (!s.deliver(a)) return false;
+    this.answering(a, "channel");
+    this.opts.log.write("ask-push", { page: a.page, session: s.id, type: a.type === "ask" ? undefined : a.type, replace: a.ask?.replace });
+    return true;
+  }
+
+  /** An ask for the next channel session or agent call; a newer ask about the same page (not a press) replaces it. */
+  private enqueueAsk(a: ReceivedAction): void {
+    if (!a.ask?.press && a.type === "ask") {
+      const i = this.channelQueue.findIndex((q) => q.page === a.page && q.type === "ask" && !q.ask?.press);
+      if (i >= 0) this.channelQueue.splice(i, 1);
+    }
+    this.channelQueue.push(a);
+    if (this.channelQueue.length > MAX_ASKS) this.channelQueue.splice(0, this.channelQueue.length - MAX_ASKS);
+  }
+
+  /**
+   * Ask (or press) `a` went to a channel session or an agent: an edit_page by an agent on the page it is about (the
+   * page to rewrite, for a rethink) is its answer (editPage, answeredOn).
+   */
+  private answering(a: ReceivedAction, via: "channel" | "agent"): void {
+    this.channelPending.set(a.ask?.replace ?? a.page, { page: a.page, at: new Date(), via });
+  }
+
+  /** An agent edited page `id`: an ask about it given to a session or an agent is answered. */
+  private answeredOn(id: string, by: string): void {
+    const p = this.channelPending.get(id);
+    if (!p) return;
+    this.channelPending.delete(id);
+    this.opts.log.write("answer", { page: p.page, to: id, by, via: p.via, s: Number(((Date.now() - p.at.getTime()) / 1000).toFixed(1)) });
+  }
+
+  /**
+   * The user's ask as an action of type "ask" for an agent (ReceivedAction.ask), and the function that records it
+   * (the page report, askedAt, the form state, one "ask" log line) once it is given to `to`.
+   */
+  private askAction(r: KoboAsk): { action: ReceivedAction; record: (to: "agent" | "channel" | "queued") => void } {
+    const action: ReceivedAction = {
+      page: r.page,
+      type: "ask",
+      humanFriendlyMessage: r.action ? r.action.humanFriendlyMessage : "Ask",
+      params: r.action?.params ?? {},
+      formState: r.formState ?? {},
+      ink: r.fieldInk ?? [],
+      receivedAt: new Date(),
+      ask: { kind: r.kind },
+    };
+    if (r.action?.formName !== undefined) action.formName = r.action.formName;
+    if (r.png !== undefined) action.pagePng = r.png;
+    if (r.canvas) action.ask!.canvas = true;
+    if (r.inkmap !== undefined) action.ask!.inkmap = r.inkmap;
+    if (r.somPng !== undefined) action.ask!.somPng = r.somPng;
+    if (r.number !== undefined) action.ask!.number = r.number;
+    if (r.count !== undefined) action.ask!.count = r.count;
+    if (r.action) action.ask!.press = r.action;
+    if (r.auto) action.ask!.auto = true;
+    if (r.underline) action.ask!.underline = true;
+    const replacing = this.replaceOf(r);
+    if (replacing) action.ask!.replace = replacing.id;
+    if (r.space) action.ask!.space = r.space;
+    const record = (to: "agent" | "channel" | "queued") => {
+      const rec = this.applyReport(r);
+      rec.askedAt = new Date();
+      if (r.formState !== undefined) this.formState = r.formState;
+      this.opts.log.write("ask", {
+        page: r.page,
+        kind: r.kind,
+        at: r.number !== undefined && r.count !== undefined ? `${r.number}/${r.count}` : undefined,
+        png: r.png !== undefined ? kb(r.png) : undefined,
+        action: r.action?.type,
+        message: r.action?.humanFriendlyMessage,
+        ink: r.fieldInk && r.fieldInk.length > 0 ? `${r.fieldInk.length} ink image${r.fieldInk.length === 1 ? "" : "s"}` : undefined,
+        auto: r.auto ? true : undefined,
+        underline: r.underline ? true : undefined,
+        replace: replacing?.id,
+        lines: r.space?.lines,
+        to,
+      });
+    };
+    return { action, record };
   }
 
   /**
@@ -1224,6 +1372,13 @@ export class Tablet {
       asked.take();
       return { kind: "action", action: asked.action };
     }
+    // Then an ask that waited for a Claude session (routeAsk: already recorded).
+    const queued = this.channelQueue.shift();
+    if (queued) {
+      this.opts.log.write("ask-taken", { page: queued.page, by: "wait" });
+      this.answering(queued, "agent");
+      return { kind: "action", action: queued };
+    }
     const page = this.page;
     const ready = page ? this.unread.shift() : undefined;
     if (ready) return { kind: "action", action: ready };
@@ -1249,6 +1404,8 @@ export class Tablet {
     const old = this.page;
     this.page = undefined;
     this.unread = [];
+    this.channelQueue = [];
+    this.channelPending.clear();
     this.formState = undefined;
     this.pages.length = 0;
     this.asks.length = 0;

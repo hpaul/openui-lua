@@ -21,7 +21,7 @@ import { listenCan, parseAsk, parseOpReport, parsePageReport, parseView } from "
 import { CARD_FULL, CARD_MAX_W, canvasRequest, MarksSplitter, markLines, REQUEST_WAIT_S, requestBody } from "../src/marks.ts";
 import { MAX_PAGE_CHARS } from "../src/mcp.ts";
 import { MAX_HISTORY, Tablet, type TabletOptions } from "../src/tablet.ts";
-import { config, FAKE, inputOf, mcpClient, PNG, proxyTo, readRuns, serve, tabletOptions, text, until } from "./harness.ts";
+import { config, FAKE, inputOf, mcpClient, OWN_CLAUDE_GONE, PNG, proxyTo, readRuns, serve, tabletOptions, text, until } from "./harness.ts";
 
 const PAGE = 'root = Card([head, b])\nhead = CardHeader("Lunch", "Pick one")\nb = Buttons([Button("Yes", Action([@ToAssistant("Yes")]))])';
 const PATCH = 'head = CardHeader("Dinner", "Pick one")';
@@ -369,7 +369,7 @@ describe("edit_page", () => {
 
 // -- The bridge's Claude answering with an edit --------------------------------------------
 
-describe("the bridge's Claude answers on the page", () => {
+describe("the bridge's Claude answers on the page", { skip: OWN_CLAUDE_GONE }, () => {
   it("an answer that starts with the openui-edit fence is an edit of the asked page, streamed to the tablet", async () => {
     const file = join(dir, "edit.oui");
     const patch = `${EDIT_FENCE}\nroot = Card([head, b, reply])\nreply = TextContent("Fish today")\n\`\`\`\n`;
@@ -573,7 +573,7 @@ describe("Ask goes to the agent that listens", () => {
     await client.close();
   });
 
-  it("no agent call within the pickup time: the bridge's Claude answers after all", async () => {
+  it("no agent call within the pickup time: the bridge's Claude answers after all", { skip: OWN_CLAUDE_GONE }, async () => {
     tablet.setPage(PAGE, "mcp ask");
     const client = await mcp();
     await client.callTool({ name: "wait_for_action", arguments: { timeout_s: 1 } });
@@ -586,7 +586,7 @@ describe("Ask goes to the agent that listens", () => {
     await client.close();
   });
 
-  it("nobody listening: the bridge's Claude answers at once", async () => {
+  it("nobody listening: the bridge's Claude answers at once", { skip: OWN_CLAUDE_GONE }, async () => {
     const t0 = performance.now();
     const res = await post("/kobo/ask", askBody("kobo-7", { kind: "blank" }));
     assert.match(await res.text(), /^page /);
@@ -596,10 +596,11 @@ describe("Ask goes to the agent that listens", () => {
   });
 
   it("a press on an answer page goes to the listening agent; a press on its own page as before", async () => {
-    // An answer page of the bridge's Claude first (nobody listens yet).
-    const res = await post("/kobo/ask", askBody("kobo-1", { kind: "blank" }));
-    const answer = (await res.text()).trim().split(" ")[1]!;
-    await until(() => tablet.asks[0]?.done === true);
+    // An answer page of the bridge's Claude first (from an earlier version: it no longer answers asks).
+    const live = tablet.openPage(ASK_BY, undefined, { answers: "kobo-1" });
+    live.append(PAGE);
+    live.end();
+    const answer = live.page.id;
     const client = await mcp();
     const waiting = client.callTool({ name: "wait_for_action", arguments: { timeout_s: 5 } });
     await until(() => tablet.agentListening);
@@ -615,15 +616,15 @@ describe("Ask goes to the agent that listens", () => {
     });
     assert.equal(press.status, 200);
     const t = text(await waiting);
-    assert.match(t, /The user pressed "Tell me more" \(continue_conversation\) on page 2 \(/);
+    assert.match(t, /The user pressed "Tell me more" \(continue_conversation\) on page 1 \(/);
     assert.match(t, /because you are listening/);
-    assert.equal(tablet.asks.length, 1, "no turn for the bridge's Claude");
+    assert.equal(tablet.asks.length, 0, "no turn for the bridge's Claude");
     // The agent's own page: a press is an ordinary action.
     const own = tablet.setPage(PAGE, "mcp ask");
     const w2 = client.callTool({ name: "wait_for_action", arguments: { timeout_s: 5 } });
     await sleep(50);
     await post("/kobo/action", { page: own.id, type: "continue_conversation", humanFriendlyMessage: "Yes", formState: {}, ink: [] });
-    assert.match(text(await w2), /The user acted on page 3 \(\S+\): continue_conversation "Yes"/);
+    assert.match(text(await w2), /The user acted on page 2 \(\S+\): continue_conversation "Yes"/);
     assert.ok(tablet.asks.every((a) => a.page !== own.id));
     await client.close();
     assert.equal(ASK_BY, "claude ask");
@@ -834,7 +835,7 @@ describe("canvas tools", () => {
     await kobo.stop();
   });
 
-  it("the bridge's Claude: an openui-marks block becomes a marks op on the asked card, the rest its answer", async () => {
+  it("the bridge's Claude: an openui-marks block becomes a marks op on the asked card, the rest its answer", { skip: OWN_CLAUDE_GONE }, async () => {
     const file = join(dir, "marks.oui");
     const answer = 'root = Card([t])\nt = TextContent("The cat")\n';
     writeFileSync(file, `\`\`\`openui-marks\n{"kind":"underline","target":"w1"}\n{"kind":"note","target":"w1","text":"The"}\n\`\`\`\n${answer}`);
@@ -862,7 +863,7 @@ describe("canvas tools", () => {
     await kobo.stop();
   });
 
-  it("an answer that is only marks is a whole answer, and a paper tablet's answer drops the block", async () => {
+  it("an answer that is only marks is a whole answer, and a paper tablet's answer drops the block", { skip: OWN_CLAUDE_GONE }, async () => {
     const file = join(dir, "only-marks.oui");
     writeFileSync(file, '```openui-marks\n{"kind":"tick","target":"card"}\n```\n');
     env["FAKE_CLAUDE_TEXT"] = file;
@@ -1048,7 +1049,7 @@ describe("canvas tools", () => {
     await old.stop();
   });
 
-  it("the bridge's Claude: request lines in its openui-marks block become their own ops; the user's choice is in its next ask", async () => {
+  it("the bridge's Claude: request lines in its openui-marks block become their own ops; the user's choice is in its next ask", { skip: OWN_CLAUDE_GONE }, async () => {
     const file = join(dir, "requests.oui");
     const answer = 'root = Card([t])\nt = TextContent("Done")\n';
     writeFileSync(file, `\`\`\`openui-marks\n{"kind":"tick","target":"w1"}\n{"clear":"canvas"}\n{"remove_cards":["ab-3","ab-5","ab-3"]}\n\`\`\`\n${answer}`);
@@ -1094,7 +1095,7 @@ describe("canvas tools", () => {
     await kobo.stop();
   });
 
-  it("a canvas without the requests: Claude is told only the user clears and deletes, and never to offer it", async () => {
+  it("a canvas without the requests: Claude is told only the user clears and deletes, and never to offer it", { skip: OWN_CLAUDE_GONE }, async () => {
     tablet.setPage("", "test");
     const id = tablet.page!.id;
     const kobo = new FakeKobo(id, CAN);

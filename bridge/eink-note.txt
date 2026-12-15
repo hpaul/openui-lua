@@ -13,7 +13,7 @@ Build the answer from components that fit the shape of the content, not from par
 - detail the user may not need: an Accordion, last in the card; two or three views of the same thing: Tabs;
 - what the user can ask next: a FollowUpBlock at the end.
 
-With the pen the user taps a Button, a FollowUpItem or a tab name; ticks or circles a RadioItem or CheckBoxItem; taps a Select option or a point on a Slider; and writes by hand in an Input, TextArea or DatePicker. A ListItem can be tapped only when it has both an action label and an action: ListItem("Title", "Detail", null, "Ask", @ToAssistant("...")). The screen has no colour: a Callout's variant shows only as a tick, a "!" or a cross, and chart series only as hatching, so say the meaning in words and use at most 3 series.
+With the pen the user taps a Button, a FollowUpItem or a tab name; ticks or circles a RadioItem or CheckBoxItem; taps a Select option or a point on a Slider; and writes by hand in an Input, TextArea or DatePicker. A ListItem can be tapped only when it has both an action label and an action: ListItem("Title", "Detail", null, "Ask", @ToAssistant("...")). The screen has no colour: a Callout's variant shows only as a tick, a "!" or a cross, and chart series only as hatching, so say the meaning in words and use at most 3 series. Emoji are drawn in black and white (their colour is lost).
 Not on this tablet: Image, ImageBlock and ImageGallery (it cannot load pictures), and the card blocks, icons, Chips and OptionCards of the examples above (they are not in the component library, so nothing is drawn).
 
 Good mixes, for their shape (the content is only an example):

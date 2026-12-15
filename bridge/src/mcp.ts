@@ -20,6 +20,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import type { RequestHandlerExtra } from "@modelcontextprotocol/sdk/shared/protocol.js";
 import type { CallToolResult, ServerNotification, ServerRequest } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
+import { SESSION_HEADER, SESSION_ID, type ChannelEvent } from "./channel.ts";
 import { DEFAULTS, PACKAGE, readSkill } from "./config.ts";
 import type { Rect } from "./kobo.ts";
 import {
@@ -162,14 +163,19 @@ const INSTRUCTIONS =
   "the tablet turns to it; earlier pages stay, and the user turns back and forth with the page buttons. On any page " +
   "the user may draw freely (the ink stays), rub ink out, and strike out components to remove them (hidden in place). " +
   "The user may also add blank pages of their own to draw on. Button presses (answers) count only on your latest page. " +
-  "There is no Ask button: when the user writes on a page and lifts the pen, the tablet asks by itself and sends the " +
-  "page to the bridge's own Claude, whose answer appears under their writing (or on a new page); a page answers " +
-  "whoever wrote it, so presses on those answers go to that Claude, not to you. " +
-  `While you listen (an ask or wait_for_action call under way, or one that ended less than ${GRACE_S} s ago), the user's ` +
-  "writing, and a press on one of those answer pages, come to you instead, as an action of type \"ask\" (with " +
-  "auto: true when the tablet asked by itself; the user's setting may make it ask only once they underline their " +
-  "writing, then also underline: true, and replace: <page id> when your answer replaces an earlier answer card: edit " +
-  "that page with the whole answer, full root) with the page's image. " +
+  "There is no Ask button: when the user writes on a page and lifts the pen, the tablet asks by itself, and you " +
+  "answer. " +
+  `While you listen (an ask or wait_for_action call under way, or one that ended less than ${GRACE_S} s ago), the ask ` +
+  "comes to you as an action of type \"ask\" (with auto: true when the tablet asked by itself; the user's setting may " +
+  "make it ask only once they underline their writing, then also underline: true, and replace: <page id> when your " +
+  "answer replaces an earlier answer card: edit that page with the whole answer, full root) with the page's image. " +
+  "When you do not listen, in a Claude Code session started with this server as a channel, the ask comes as a " +
+  "<channel> message from this server (attributes page, page_id, kind, and replace for a rethink) with the same " +
+  "text but no image: " +
+  "call read_page for the page, then answer it on the tablet with edit_page as the message says (never only in the " +
+  "chat). A press on a page the bridge's Claude wrote earlier, and a press on your page that no call waits for, come " +
+  "the same way. With neither, the ask waits on the bridge (the tablet says it waits for a Claude session) and " +
+  "your next wait_for_action, or the next channel session, gets it. " +
   ON_THE_PAGE +
   " " +
   STYLE +
@@ -237,26 +243,48 @@ function pageRef(tablet: Tablet | undefined, id: string): string {
   return n > 0 ? `page ${n} (${id})` : `page ${id}`;
 }
 
+/** How an action reaches the agent: as the result of its tool call (with the images), or as a channel event (text only). */
+type Via = "call" | "channel";
+
 /**
  * The action as the agent reads it: a summary line, the JSON, then one PNG per handwritten field, then the
  * whole page as drawn. With `tablet`, also which other pages the user changed since the agent last saw them.
  */
 export function actionResult(a: ReceivedAction, prefix = "", tablet?: Tablet): CallToolResult {
+  return {
+    content: [
+      { type: "text", text: actionText(a, prefix, tablet, "call") },
+      ...a.ink.map((i) => pngBlock(i.png)),
+      ...(a.pagePng !== undefined ? [pngBlock(a.pagePng)] : []),
+    ],
+  };
+}
+
+/**
+ * The text of an action for the agent (actionResult's, or a channel event's): one source for both. A channel event
+ * carries no image, so it says to read the page with read_page instead, and the page does not count as seen.
+ */
+function actionText(a: ReceivedAction, prefix: string, tablet: Tablet | undefined, via: Via): string {
   const where = a.formName ? ` in form "${a.formName}"` : "";
   const lines = [
-    a.type === "ask" ? `${prefix}${askLine(a, tablet)}` : `${prefix}The user acted on ${pageRef(tablet, a.page)}: ${a.type} "${a.humanFriendlyMessage}"${where}.`,
+    a.type === "ask" ? `${prefix}${askLine(a, tablet, via)}` : `${prefix}The user acted on ${pageRef(tablet, a.page)}: ${a.type} "${a.humanFriendlyMessage}"${where}.`,
   ];
   lines.push(`formState: ${JSON.stringify(a.formState)}`);
   if (a.ink.length > 0) {
     const names = a.ink.map((i) => (i.name ? `"${i.name}"` : `node ${i.id ?? "?"}`)).join(", ");
     lines.push(
-      `${a.ink.length} handwriting image${a.ink.length === 1 ? "" : "s"} follow, in this order: ${names}. ` +
-        'Those fields have the value "(handwriting)" in formState; read the text from the images.',
+      via === "call"
+        ? `${a.ink.length} handwriting image${a.ink.length === 1 ? "" : "s"} follow, in this order: ${names}. ` +
+            'Those fields have the value "(handwriting)" in formState; read the text from the images.'
+        : `The user wrote by hand in ${names}: those fields have the value "(handwriting)" in formState; read the ` +
+            "text on the page image (read_page).",
     );
   }
   const rec = tablet?.record(a.page);
   if (rec && rec.removed.length > 0) lines.push(`The user removed from this page: ${removedList(rec)}.`);
-  if (a.pagePng !== undefined) {
+  if (via === "channel") {
+    lines.push(`This message has no image: read_page(${pageArg(tablet, a.page)}) shows the page as the user sees it (their ink included).`);
+  } else if (a.pagePng !== undefined) {
     lines.push("The last image is the whole page as the user sees it (their free ink included, removed parts hidden).");
     if (rec) rec.readAt = new Date();
   }
@@ -280,24 +308,66 @@ export function actionResult(a: ReceivedAction, prefix = "", tablet?: Tablet): C
     ink: a.ink.map((i) => ({ name: i.name, id: i.id })),
     receivedAt: a.receivedAt.toISOString(),
   };
-  return {
-    content: [
-      { type: "text", text: `${lines.join("\n")}\n\n${JSON.stringify(data, null, 2)}` },
-      ...a.ink.map((i) => pngBlock(i.png)),
-      ...(a.pagePng !== undefined ? [pngBlock(a.pagePng)] : []),
-    ],
-  };
+  return `${lines.join("\n")}\n\n${JSON.stringify(data, null, 2)}`;
+}
+
+/** A page as a tool argument: page=<number in list_pages>, or page="<id>" when the document does not have it. */
+function pageArg(tablet: Tablet | undefined, id: string): string {
+  const n = tablet ? tablet.pages.findIndex((p) => p.id === id) + 1 : 0;
+  return n > 0 ? `page=${n}` : `page="${id}"`;
+}
+
+/** What kind of ask an action is, for a channel event's `kind`. */
+function askKind(a: ReceivedAction): "underline" | "writing" | "press" | "action" {
+  if (a.type !== "ask") return "action";
+  if (a.ask?.press) return "press";
+  return a.ask?.underline ? "underline" : "writing";
+}
+
+/** Says what each kind is, as the first line of a channel event. */
+const KIND_LINE = {
+  underline: "underlined their writing to ask you",
+  writing: "wrote by hand and lifted the pen",
+  press: "pressed a button or a follow-up",
+  action: "acted on your page",
+} as const;
+
+/**
+ * A tablet ask (or a press on the agent's page) as a channel event for the user's Claude Code session (channel.ts):
+ * a first line that says what happened and that the answer goes on the tablet, then the text wait_for_action gives
+ * (actionText). meta: page (its number in list_pages), page_id, kind, and replace for a rethink.
+ */
+export function channelEvent(a: ReceivedAction, tablet: Tablet): ChannelEvent {
+  const kind = askKind(a);
+  const n = tablet.pages.findIndex((p) => p.id === a.page) + 1;
+  const head =
+    `The user ${KIND_LINE[kind]} on the Kobo tablet, ${pageRef(tablet, a.page)}. Answer on the tablet, not here: ` +
+    `read_page(${pageArg(tablet, a.page)}) to see it, then edit_page as below.`;
+  const meta: Record<string, string> = { ...(n > 0 ? { page: String(n) } : {}), page_id: a.page, kind };
+  if (a.ask?.replace !== undefined && !a.ask.press) meta["replace"] = a.ask.replace;
+  return { content: `${head}\n${actionText(a, "", tablet, "channel")}`, meta };
+}
+
+/** The state tool's line about channel sessions and the asks that wait. */
+function channelStateLine(tablet: Tablet): string {
+  const c = tablet.channelState;
+  const refs = (ids: string[]) => ids.map((id) => pageRef(tablet, id)).join(", ");
+  return (
+    `Claude Code channel sessions: ${c.sessions}.` +
+    (c.queued.length > 0 ? ` Asks waiting for a Claude session: ${refs(c.queued)} (wait_for_action takes them).` : "") +
+    (c.unanswered.length > 0 ? ` Asks given to a session or an agent and not answered with edit_page yet: ${refs(c.unanswered)}.` : "")
+  );
 }
 
 /** What an "ask" action says: where the user asked, and how to answer. */
-function askLine(a: ReceivedAction, tablet: Tablet | undefined): string {
+function askLine(a: ReceivedAction, tablet: Tablet | undefined, via: Via): string {
   const ref = pageRef(tablet, a.page);
   const n = tablet ? tablet.pages.findIndex((p) => p.id === a.page) + 1 : 0;
   const target = n > 0 ? `page=${n}` : `page="${a.page}"`;
   const blank = a.ask?.kind === "blank" && (tablet?.record(a.page)?.text ?? "") === "";
   const what = a.ask?.press
     ? `The user pressed "${a.ask.press.humanFriendlyMessage}" (${a.ask.press.type}) on ${ref}, a page the bridge's Claude wrote; ` +
-      "it comes to you because you are listening."
+      (via === "call" ? "it comes to you because you are listening." : "it comes to your session over the tablet channel.")
     : a.ask?.underline
       ? `The user underlined what they wrote on ${ref}${blank ? ", a blank page" : ""} to ask you (no button): they want ` +
         "you to answer what they wrote or chose there."
@@ -785,7 +855,8 @@ export function createMcpServer(tablet: Tablet, texts: McpTexts, hooks?: McpHook
       title: "Tablet state",
       description:
         "Your latest page (its OpenUI text), how many pages the document has, whether a tablet is connected, when it was " +
-        "last seen, and the form state of the latest action. list_pages and read_page show the whole document.",
+        "last seen, the form state of the latest action, and the user's asks that wait for a Claude session or for your " +
+        "answer. list_pages and read_page show the whole document.",
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
     async () => {
@@ -798,6 +869,7 @@ export function createMcpServer(tablet: Tablet, texts: McpTexts, hooks?: McpHook
         `Document: ${tablet.pages.length} page${tablet.pages.length === 1 ? "" : "s"}` +
           `${tablet.pages.some((x) => x.kind === "blank") ? ` (${tablet.pages.filter((x) => x.kind === "blank").length} blank from the user)` : ""}.`,
         `Latest formState: ${tablet.formState === undefined ? "none" : JSON.stringify(tablet.formState)}`,
+        channelStateLine(tablet),
       ];
       if (p) lines.push("", p.text);
       return textResult(lines.join("\n"));
@@ -1237,6 +1309,9 @@ export async function handleMcp(req: IncomingMessage, res: ServerResponse, table
     res.setHeader("Allow", "POST");
     return jsonRpcError(res, 405, "Method not allowed: this MCP server is stateless, use POST.");
   }
+  // A stdio front names its session: its latest request makes it the active channel session (channel.ts).
+  const session = req.headers[SESSION_HEADER];
+  if (typeof session === "string" && SESSION_ID.test(session)) tablet.touchSession(session);
   const server = createMcpServer(tablet, texts, hooks);
   // No sessionIdGenerator: stateless mode, no session ids.
   const transport = new StreamableHTTPServerTransport({ maxRequestBodySize: MAX_MCP_BODY_BYTES });
@@ -1246,4 +1321,29 @@ export async function handleMcp(req: IncomingMessage, res: ServerResponse, table
   });
   await server.connect(transport);
   await transport.handleRequest(req, res);
+}
+
+/**
+ * GET /channel?session=<id>: the stream of a stdio front whose client is a Claude Code channel session (channel.ts),
+ * this machine only. Each ask routed to that session (Tablet.routeAsk) is one SSE event whose data is a
+ * ChannelEvent (channelEvent); the front writes it to its client as a notifications/claude/channel notification. The
+ * stream stays open until the front or the bridge ends.
+ */
+export async function handleChannel(req: IncomingMessage, res: ServerResponse, tablet: Tablet): Promise<void> {
+  const refused = localOnly(req);
+  if (refused) return jsonRpcError(res, 403, refused);
+  if (req.method !== "GET") {
+    res.setHeader("Allow", "GET");
+    return jsonRpcError(res, 405, "Use GET /channel?session=<id>.");
+  }
+  const id = new URL(req.url ?? "/", "http://localhost").searchParams.get("session") ?? "";
+  if (!SESSION_ID.test(id)) return jsonRpcError(res, 400, "GET /channel needs session=<id> (letters, digits, dashes; at most 64).");
+  res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store", Connection: "keep-alive" });
+  res.write(": open\n\n");
+  const close = tablet.openChannel(id, (a) => {
+    if (res.destroyed || res.writableEnded) return false;
+    res.write(`data: ${JSON.stringify(channelEvent(a, tablet))}\n\n`);
+    return true;
+  });
+  res.on("close", close);
 }

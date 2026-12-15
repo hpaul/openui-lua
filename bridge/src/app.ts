@@ -13,14 +13,17 @@
 //   POST /kobo/page     a change the user made on a page of the tablet's document
 //   POST /kobo/ask      the user wrote on a page and lifted the pen (the tablet
 //                       asks by itself): an agent that listens gets it, else
-//                       Claude answers with an edit of the page or a new page,
-//                       streamed through /kobo/listen (ask.ts)
+//                       the Claude Code channel session active last, else it
+//                       is queued for one (Tablet.routeAsk); the reply says
+//                       "agent" or "queued"
 //   POST /kobo/view     the canvas as drawn, for a view op (view_canvas)
 //   POST /kobo/op       what came of a request the user answered (request_clear,
 //                       remove_cards, or the bridge's Claude's request)
 //   POST /kobo/new-document  the user started a new document on the tablet:
 //                       the bridge starts afresh (see NewDocument below)
 //   POST /mcp           the MCP server for agents (see mcp.ts), this machine only
+//   GET  /channel       a stdio front's channel stream (channel.ts): the asks
+//                       for its Claude Code session, as SSE; this machine only
 //
 // For /turn, an error before the first chunk comes back as a short plain-text
 // body with a 4xx or 5xx status. An error after it is logged and the
@@ -29,7 +32,8 @@
 
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import Anthropic from "@anthropic-ai/sdk";
-import { Asker, AskError, fromAction, type AskRoute } from "./ask.ts";
+import { Asker } from "./ask.ts";
+import { CHANNEL_PATH } from "./channel.ts";
 import { NO_SOURCE, PACKAGE, type Config } from "./config.ts";
 import {
   listenCan,
@@ -48,7 +52,7 @@ import {
   type KoboAction,
   type NewDocumentReport,
 } from "./kobo.ts";
-import { handleMcp, type McpHooks, type McpTexts } from "./mcp.ts";
+import { handleChannel, handleMcp, type McpHooks, type McpTexts } from "./mcp.ts";
 import { seconds, statsLine, type ReplySource, type ReplyStats } from "./reply.ts";
 import type { Tablet } from "./tablet.ts";
 import { parseTurns } from "./turns.ts";
@@ -167,23 +171,32 @@ function peer(req: IncomingMessage): string {
   return (req.socket.remoteAddress ?? "?").replace(/^::ffff:/, "");
 }
 
-/** POST /kobo/ask: answers "agent", or "page <id>" / "edit <id>" once Claude writes (see ask.ts). */
-async function handleAsk(req: IncomingMessage, res: ServerResponse, asker: Asker) {
+/** What POST /kobo/ask answers for each route (Tablet.routeAsk): the tablet's status line follows it (hosts/koreader/remote.lua). */
+const ASK_REPLY = { agent: "agent\n", channel: "agent\n", queued: "queued\n" } as const;
+
+/** Log lines for a routed ask. */
+const ROUTED = {
+  agent: "given to the agent that listens",
+  channel: "pushed to the Claude Code channel session",
+  queued: "queued: no agent listens and no Claude Code channel session is open",
+} as const;
+
+/**
+ * POST /kobo/ask: "agent" once a listening agent or a channel session has the ask, "queued" when it waits for one
+ * (Tablet.routeAsk). The bridge's own Claude no longer answers.
+ */
+async function handleAsk(req: IncomingMessage, res: ServerResponse, tablet: Tablet) {
   const parsed = parseAsk(await readJson(req, MAX_PAGE_REPORT_BYTES));
   if (!parsed.ok) throw new HttpError(400, `Bad ask: ${parsed.error}.`);
+  if (parsed.value.png === undefined && !parsed.value.action) throw new HttpError(400, "Bad ask: png (the page as drawn) is required.");
   const client = new AbortController();
   res.on("close", () => {
     if (!res.writableFinished) client.abort();
   });
-  let r: AskRoute;
-  try {
-    r = await asker.route(parsed.value, peer(req), client.signal);
-  } catch (err) {
-    if (client.signal.aborted) return;
-    if (err instanceof AskError) throw new HttpError(err.status, err.message);
-    throw err;
-  }
-  sendText(res, 200, r.to === "agent" ? "agent\n" : `${r.how} ${r.id}\n`);
+  const to = await tablet.routeAsk(parsed.value, peer(req), client.signal);
+  if (to === "cancelled") return;
+  log(`ask on page ${parsed.value.page}: ${ROUTED[to]}`);
+  sendText(res, 200, ASK_REPLY[to]);
 }
 
 /**
@@ -193,26 +206,14 @@ async function handleAsk(req: IncomingMessage, res: ServerResponse, asker: Asker
  */
 type NewDocument = (by: "tablet" | "mcp", info?: NewDocumentReport) => { pages: number; asks: number } | undefined;
 
-/** A press on one of Claude's answer pages that came as POST /kobo/action: the next turn of the conversation. */
-function answerPress(action: KoboAction, from: string, tablet: Tablet, asker: Asker): void {
-  asker.route(fromAction(action, tablet.record(action.page)), from, new AbortController().signal).then(
-    (r) =>
-      log(
-        `/kobo/action on answer page ${action.page}: ` +
-          (r.to === "agent" ? "given to the agent that listens" : `Claude writes ${r.how === "edit" ? "an edit of page" : "page"} ${r.id}`),
-      ),
-    (err: unknown) => {
-      const message = describe(err);
-      log(`/kobo/action on answer page ${action.page}: not answered: ${message}`);
-      // Refused before it was recorded (busy, no source): the event log says so; later errors it has already.
-      if (err instanceof AskError && err.status !== 499 && err.status !== 502) {
-        tablet.opts.log.write("ask-error", { page: action.page, message });
-      }
-    },
-  );
+/** A press on one of Claude's answer pages that came as POST /kobo/action: routed as the ask it is (Tablet.routeAsk). */
+function answerPress(action: KoboAction, from: string, tablet: Tablet): void {
+  void tablet.routeAsk(tablet.pressAsk(action), from, new AbortController().signal).then((to) => {
+    if (to !== "cancelled") log(`/kobo/action on answer page ${action.page}: ${ROUTED[to]}`);
+  });
 }
 
-async function handleKobo(path: string, req: IncomingMessage, res: ServerResponse, tablet: Tablet, asker: Asker, newDocument: NewDocument) {
+async function handleKobo(path: string, req: IncomingMessage, res: ServerResponse, tablet: Tablet, newDocument: NewDocument) {
   if (path === "/kobo/listen") {
     if (req.method !== "GET") throw new HttpError(405, "Use GET /kobo/listen.");
     tablet.listen(res, listenHave(req.url ?? ""), peer(req), listenCan(req.url ?? ""));
@@ -223,7 +224,7 @@ async function handleKobo(path: string, req: IncomingMessage, res: ServerRespons
     const parsed = parseAction(await readJson(req, MAX_ACTION_BYTES));
     if (!parsed.ok) throw new HttpError(400, `Bad action: ${parsed.error}.`);
     // A page answers whoever wrote it: on Claude's answer page the press goes to Claude, not to the agents.
-    if (tablet.isAnswerPage(parsed.value.page)) answerPress(parsed.value, peer(req), tablet, asker);
+    if (tablet.isAnswerPage(parsed.value.page)) answerPress(parsed.value, peer(req), tablet);
     else tablet.action(parsed.value, peer(req));
   } else if (path === "/kobo/new-document") {
     const parsed = parseNewDocument(await readJson(req, MAX_EVENT_BYTES));
@@ -269,7 +270,7 @@ export function createApp(config: Config, source: ReplySource | undefined, table
     if (path === "/turn" && req.method === "POST") route = handleTurn(req, res, config, source);
     else if (path === "/health" && req.method === "GET") route = Promise.resolve(sendText(res, 200, "ok\n"));
     else if (path === "/bridge" && req.method === "GET") route = Promise.resolve(sendJson(res, 200, bridgeInfo()));
-    else if (path === "/kobo/ask" && req.method === "POST") route = handleAsk(req, res, asker);
+    else if (path === "/kobo/ask" && req.method === "POST") route = handleAsk(req, res, tablet);
     else if (
       path === "/kobo/listen" ||
       path === "/kobo/action" ||
@@ -279,14 +280,15 @@ export function createApp(config: Config, source: ReplySource | undefined, table
       path === "/kobo/op" ||
       path === "/kobo/new-document"
     )
-      route = handleKobo(path, req, res, tablet, asker, newDocument);
+      route = handleKobo(path, req, res, tablet, newDocument);
     else if (path === "/mcp") route = handleMcp(req, res, tablet, texts, hooks);
+    else if (path === CHANNEL_PATH) route = handleChannel(req, res, tablet);
     else route = Promise.reject(new HttpError(path === "/turn" ? 405 : 404, "Use POST /turn."));
     route.catch((err: unknown) => {
       const status = err instanceof HttpError ? err.status : 500;
       const message = describe(err);
       if (path === "/turn") log(`turn error status=${status}: ${message}`);
-      else if (path.startsWith("/kobo/") || path === "/mcp") log(`${path} error status=${status}: ${message}`);
+      else if (path.startsWith("/kobo/") || path === "/mcp" || path === CHANNEL_PATH) log(`${path} error status=${status}: ${message}`);
       if (!res.headersSent) sendText(res, status, `${message}\n`);
       else res.destroy();
     });

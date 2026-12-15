@@ -253,6 +253,24 @@ do
   ok("cancelAsk: the request is cancelled", r.asking == nil and K.streams.asks[4].cancelled)
   K.streams.asks[4].opts.on_started("x", "page")
   ok("a cancelled ask's answer is ignored", r.editing == nil)
+
+  -- No Claude session is connected: the bridge queued the ask (user, 15 Dec).
+  r:ask{ page = "e-5", body = "{}", on_started = function(id, how) started = { id, how } end,
+    on_error = function(m) failed = m end }
+  K.streams.asks[#K.streams.asks].opts.on_started(nil, "queued")
+  L.on_status("connected")
+  ok("ask, queued: waits for a Claude session", r.asking == nil and r.waiting and r.waiting.page == "e-5"
+    and r.waiting.queued == true and started[2] == "queued")
+  ok("ask, queued: the status line says so", r:statusText{ number = function() end } == remote.QUEUED_STATUS)
+  ok("ask, queued: short enough for the status line", #remote.QUEUED_STATUS <= 70)
+  L.on_page("e-q1", "agent", "e-5")
+  ok("ask, queued: the session's answer ends the wait", r.waiting == nil)
+  r:ask{ page = "e-6", body = "{}", on_started = function() end, on_error = function() end }
+  K.streams.asks[#K.streams.asks].opts.on_started(nil, "queued")
+  K.advance(remote.AGENT_WAIT + 1)
+  ok("ask, queued: still waiting after AGENT_WAIT", r.waiting and r.waiting.queued)
+  K.advance(remote.QUEUED_WAIT)
+  ok("ask, queued: stops waiting after QUEUED_WAIT", r.waiting == nil)
 end
 
 -- A press while Claude still answers (user, 15 Dec): it waits and goes out once Claude is free ----

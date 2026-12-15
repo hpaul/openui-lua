@@ -8,6 +8,7 @@ openui-lua is MIT licensed. These parts come from other projects, under their ow
 | Clay layout engine | Clay, Copyright (c) 2024 Nic Barker | zlib | `third_party/clay/` (unchanged, `LICENSE.md` there); compiled into the plugin's `lib/openui_clay.so` |
 | Lua bindings for Clay | clay_lua_bindings, Copyright (c) 2026 revolucas | MIT | `third_party/clay_lua_bindings/` (unchanged, `LICENSE` there); compiled into `lib/openui_clay.so` |
 | Handwriting fonts | Caveat, Kalam, Patrick Hand, Playpen Sans | SIL Open Font License 1.1 | `adapters/eink/fonts/`, with each font's `*-OFL.txt` |
+| Emoji font | Noto Emoji (monochrome), Copyright 2013 Google LLC, from github.com/google/fonts (`ofl/notoemoji`) | SIL Open Font License 1.1 | `adapters/eink/fonts/NotoEmoji-VF.ttf` (unchanged), with `NotoEmoji-OFL.txt` |
 | Component library | OpenUI, Copyright (c) 2011-2024 Thesys Inc. | MIT (`examples/library/LICENSE`) | `examples/library/openui-chat.json` (unchanged, see its `UPSTREAM`) |
 
 The MIT licence of Ink Away and of clay_lua_bindings asks that their copyright notice and permission notice go with copies of substantial portions:

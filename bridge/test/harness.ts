@@ -42,9 +42,16 @@ export function config(over: Partial<Config> = {}): Config {
     pageCps: 30000,
     pageChunk: 50,
     eventsFile: "/dev/null",
+    channel: "off",
     ...over,
   };
 }
+
+/**
+ * The skip reason of a test of the bridge's own Claude answering an ask (ask.ts): routing no longer calls it
+ * (Tablet.routeAsk), and the step that deletes ask.ts deletes these tests with it.
+ */
+export const OWN_CLAUDE_GONE = "the bridge's own Claude no longer answers asks (Tablet.routeAsk); delete this test with ask.ts";
 
 /** Tablet options for a test (short waits) that log to `log`; `over` changes fields. */
 export function tabletOptions(log: EventLog, over: Partial<TabletOptions> = {}): TabletOptions {

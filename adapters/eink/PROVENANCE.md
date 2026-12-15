@@ -26,6 +26,7 @@ renderer and CSS flexbox would do, it is listed here with its reason.
 | line breaks by the browser | Clay's word wrap with the host's measure of each word (and of a space) | the breaks use the same font metrics that draw the text |
 | a word wider than its box overflows or breaks | overflows; words longer than 512 bytes are split | a 31 KB word crashed Clay (P0) |
 | one font per role | body text and headings in Caveat (headings with a drawn underline); labels in Playpen Sans | handwriting; the user chose Caveat for everything (14 Dec 2026) |
+| colour emoji from the system's emoji font | black-and-white emoji from Noto Emoji, for characters neither the role's font nor KOReader's own fallback fonts have (`hosts/koreader/paint.lua`) | the screen has no colour, and no font on the device had emoji: they drew as empty boxes |
 | letters drawn as set | each word of body text gets a seeded baseline shift (±6 % of the line), size (±3 %, at most a quarter space wider) and gap (±15 % of a space); headings are not varied | handwriting should not look printed (plan §16, D17) |
 | a text being written shows what has arrived | the last line waits until the next one starts, but its height is already kept | no half words on paper, and nothing below jumps when it appears |
 

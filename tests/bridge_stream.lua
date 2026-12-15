@@ -482,6 +482,8 @@ do
   ok("ask_reply: the agent took it", id == nil and how == "agent")
   id, how = stream.ask_reply("page ab-4")
   ok("ask_reply: a page says how", id == "ab-4" and how == "page")
+  id, how = stream.ask_reply("queued\n")
+  ok("ask_reply: queued for a Claude session", id == nil and how == "queued")
   ok("ask_reply: other words are nothing", select(2, stream.ask_reply("poem ab-4")) == nil
     and select(2, stream.ask_reply("agent x")) == nil)
 end

@@ -46,6 +46,7 @@ describe("install", () => {
     assert.deepEqual(readFileSync(join(plugin, "lib/openui_clay.so")), readFileSync(join(REPO, CLAY_SO)));
     const fonts = readdirSync(join(mount, ".adds/koreader/fonts/openui"));
     assert.ok(fonts.some((f) => f.startsWith("Caveat")));
+    assert.ok(fonts.includes("NotoEmoji-VF.ttf") && fonts.includes("NotoEmoji-OFL.txt"), "the emoji font and its licence");
     assert.ok(!fonts.some((f) => f.startsWith("Kalam-") || f.startsWith("PatrickHand-")));
     assert.ok(!existsSync(join(mount, ".adds/._junk")), "AppleDouble files removed");
     assert.match(lines.join("\n"), /Bridge: http:\/\/10\.0\.0\.2:8787/);

@@ -14,9 +14,10 @@
 //       bridge-url.txt), the Clay module in lib/, and under repo/ the core, the
 //       e-ink adapter, the KOReader host and the chat library, in the
 //       repository's own layout
-//   fonts/openui/             the handwriting fonts, the path
-//       hosts/koreader/paint.lua asks KOReader for (not Kalam nor Patrick
-//       Hand: Caveat is used for all prose, 14 Dec 2026)
+//   fonts/openui/             the handwriting fonts and Noto Emoji (the
+//       fallback for emoji), the path hosts/koreader/paint.lua asks KOReader
+//       for (not Kalam nor Patrick Hand: Caveat is used for all prose,
+//       14 Dec 2026)
 // bridge-url.txt is the address of the bridge the plugin connects to until
 // OpenUI settings > Bridge address says otherwise: --bridge-url, else this
 // Mac's address toward HOST (--ssh) or of the default route (net.ts), with

@@ -16,6 +16,7 @@ strokes (adapters/eink/pen.lua) handed to the widget as an action.
       before_down = function(x, y, mode) end,          -- a contact lands (screen x, y);
                                                        -- "held": the contact draws nothing
       on_tip = function(phase, x, y, mode) end,        -- every pen frame (screen x, y)
+      before_decide = function(strokes) end,           -- a group is about to be decided
       sink = function(strokes, g) end,                 -- kept free ink goes here
       paint_kept = false,                              -- paintTo draws only live ink
     }
@@ -110,7 +111,11 @@ writes on; opts.before_down lets it pick that card when a contact lands
 opts.on_tip sees every frame (its gesture machine lifts a card when the
 tip is held still: takeStroke() then drops the stroke and stops drawing
 until the lift; before_down returning "held" makes a tip contact draw
-nothing from the start, while the canvas carries a card); opts.sink takes kept free ink instead of this pen's own
+nothing from the start, while the canvas carries a card); opts.before_decide
+sees each group just before it is decided and may give it to another card
+(its origin, items and sink change; the group's points move with the
+origin: ink that starts on empty canvas but touches a card is decided on
+that card); opts.sink takes kept free ink instead of this pen's own
 free list (writing on empty canvas becomes an ink card); with
 opts.paint_kept == false, paintTo draws only the ink not decided yet,
 because the widget draws kept ink itself.
@@ -703,6 +708,17 @@ function Pen:decide()
   if #strokes == 0 then return end
   self.group = {}
   self.token = self.token + 1
+  if self.opts.before_decide then
+    -- The widget may give the group to another target: its points keep their place on the screen.
+    local ox, oy = self:origin()
+    self.opts.before_decide(strokes)
+    local nx, ny = self:origin()
+    if nx ~= ox or ny ~= oy then
+      for _, s in ipairs(strokes) do
+        for _, p in ipairs(s) do p.x, p.y = p.x + ox - nx, p.y + oy - ny end
+      end
+    end
+  end
   local action, g = pen.decide(strokes, self:items(), self.ctx)
   local fade = box_of(strokes)
   if action and action.kind == "ink" then

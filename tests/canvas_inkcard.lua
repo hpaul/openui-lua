@@ -110,6 +110,19 @@ ok("pick: nearest within reach", IC.pick({
 }, { x = 130, y = 0, w = 5, h = 5 }) == "near")
 ok("pick: none within reach", IC.pick({ { id = "a", box = { x = 0, y = 0, w = 10, h = 10 }, reach = 5 } },
   { x = 30, y = 0, w = 5, h = 5 }) == nil)
+do -- onto: ink from empty canvas that touches a card is that card's (see "Touching a card")
+  local cards = {
+    { id = "left", box = { x = 0, y = 0, w = 100, h = 100 } },
+    { id = "right", box = { x = 100, y = 0, w = 100, h = 100 } },
+  }
+  ok("onto of bad input", IC.onto(nil, nil) == nil and IC.onto(cards, { x = "a" }, 8) == nil
+    and IC.onto({ { id = "a" } }, { x = 0, y = 0, w = 1, h = 1 }, 8) == nil)
+  ok("onto: the card it overlaps most", IC.onto(cards, { x = 80, y = 40, w = 60, h = 4 }, 0) == "right")
+  ok("onto: a level line just outside a card, within tol", IC.onto(cards, { x = -20, y = 50, w = 60, h = 0 }, 8)
+    == "left")
+  ok("onto: beyond tol touches nothing", IC.onto(cards, { x = -80, y = 50, w = 60, h = 0 }, 8) == nil)
+  ok("onto: on a tie the later card (on top) wins", IC.onto(cards, { x = 90, y = 40, w = 20, h = 4 }, 0) == "right")
+end
 local st = { { { x = 50, y = 70 }, { x = 150, y = 90 } }, { { x = 60, y = 200 } } }
 local dx, dy, w, h = IC.normalize(st, 24)
 ok("normalize moves the ink to the pad", dx == -26 and dy == -46 and st[1][1].x == 24 and st[1][1].y == 24

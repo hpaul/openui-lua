@@ -60,9 +60,12 @@ Claude answers in cards beside the writing.
     wait;
   - writing (P5): the pen writes on the card it lands on, as on a paper
     page (marks on components act, other ink stays: koreader.canvas.live);
-    on empty canvas the writing becomes an ink card of its own, or joins
-    the ink card it is near (eink.canvas.inkcard takes: an unanswered one,
-    with Answer when I: underline an answered one too);
+    ink that starts on empty canvas but touches a card is that card's
+    (regroup: a strike or a circle begun just outside a card acts on it);
+    other writing on empty canvas becomes an ink card of its own, under
+    any card its paper overlaps, or joins the ink card it is near
+    (eink.canvas.inkcard takes: an unanswered one, with Answer when I:
+    underline an answered one too);
   - answers (P5, koreader.canvas.answers): once the user underlines their
     new writing (or, with Answer when I: pause, once the pen has been away a
     moment), a card with new writing is asked about (auto-answer, the
@@ -136,7 +139,7 @@ M.LIBRARY = "examples/library/openui-chat.json"
 M.GRID = G.GRID  -- px: the driver's refresh alignment (plan §5.3)
 M.BENCH_POLL = 1.0
 M.BENCH_DIR = "openui-bench"
-M.HIT_TOL = 8       -- px round a card that still hits it (finger, pen-down target)
+M.HIT_TOL = 8       -- px round a card that still hits it (finger, pen-down target, ink from the canvas: regroup)
 M.INK_PAD = IC.T.PAD -- px of paper round an ink card's ink (plan §6.1)
 M.ERASE_POINTS = 400 -- eraser points kept per stroke for the delete question (RM.touches)
 M.CROSS_RING = 8     -- px from the delete mark's cross to the hand-drawn ring round it
@@ -193,6 +196,7 @@ function App:init()
     end,
     origin = function() return self:penOrigin() end,
     before_down = function(x, y, mode) return self:penTarget(x, y, mode) end,
+    before_decide = function(strokes) self:regroup(strokes) end,
     on_tip = function(phase, x, y, mode) self:onTip(phase, x, y, mode) end,
     paint_kept = false,
   }
@@ -474,9 +478,7 @@ function App:penTarget(x, y, mode)
   end
   if t ~= self.target then
     self.pen:decide()
-    self.target = t
-    self.live:activate((t ~= "canvas" and t ~= "chrome") and t or nil)
-    self.pen.opts.sink = t == "canvas" and self.sink or nil
+    self:setTarget(t)
   end
   -- The ink before this contact, so an eraser stroke that empties writing
   -- with an answer can be taken back (cardChanged).
@@ -492,6 +494,36 @@ function App:penTarget(x, y, mode)
   -- A tilted card takes no writing or erasing (plan §19, P9: set it upright to write).
   local c = t ~= "canvas" and t ~= "chrome" and S.get(self.store.scene, t)
   if c and Tl.locked(c) then return "held" end
+end
+
+--- The pen writes on t ("chrome", "canvas" or a card id): that card's sheet
+--- takes the pen, and only empty canvas sends kept ink to the sink.
+function App:setTarget(t)
+  self.target = t
+  self.live:activate((t ~= "canvas" and t ~= "chrome") and t or nil)
+  self.pen.opts.sink = t == "canvas" and self.sink or nil
+end
+
+--- A group about to be decided on empty canvas (koreader.pen before_decide,
+--- strokes in canvas units) whose ink touches a card, within HIT_TOL as a
+--- pen-down, is that card's ink: the pen decides it there, on the card it
+--- overlaps most (eink.canvas.inkcard onto), so a strike, scribble, circle
+--- or underline that starts just outside a card acts on it. A tilted card
+--- takes no writing (plan §19), so it takes none of this either.
+function App:regroup(strokes)
+  if self.closed or self.target ~= "canvas" then return end
+  local box = IC.bounds(strokes)
+  if not box then return end
+  local tol = M.HIT_TOL / self.cam.scale
+  local cands = {}
+  for _, c in ipairs(S.query(self.store.scene, G.inflate(box, tol, tol, tol, tol))) do
+    if not Tl.locked(c) then cands[#cands + 1] = { id = c.id, box = { x = c.x, y = c.y, w = c.w, h = c.h } } end
+  end
+  local id = IC.onto(cands, box, tol)
+  if id then
+    log("ink from the canvas touches card", id, ": decided there")
+    self:setTarget(id)
+  end
 end
 
 --- Every pen frame goes to the gesture machine too (pen-tip hold, palm
@@ -608,7 +640,10 @@ end
 --- on under an answer and underlining it again rethinks that answer), else
 --- it starts an ink card. A tilted ink card takes none (its ink is in turned
 --- card coordinates, and it takes no writing: plan §19, set it upright to
---- write).
+--- write). Ink that touches a card never comes here (regroup); a new ink
+--- card that still overlaps cards (the paper round its ink, its smallest
+--- size) goes under the lowest of them (lower), so it covers none of them
+--- and they keep their taps.
 function App:inkOnCanvas(strokes, g)
   local scene = self.store.scene
   local box = IC.bounds(strokes)
@@ -650,11 +685,32 @@ function App:inkOnCanvas(strokes, g)
       warn("the writing cannot become an ink card:", why)
       return
     end
+    self:lower(c, box)
     log("new ink card", c.id, "at", c.x, c.y)
     self.live:get(c.id)
   end
   self:cardChanged(c.id, "keep")
-  self:wrote(c.id, { strokes = strokes })
+  -- A dot is no new writing (as on a card, koreader.sheet): the newest writing stays the word it dots.
+  if not g or (g.kind ~= "tap" and g.kind ~= "hold") then self:wrote(c.id, { strokes = strokes }) end
+end
+
+--- New ink card c (ink box `box`, canvas units) goes under the lowest card
+--- its paper will overlap once fitted to its ink (fitInk: INK_PAD round it,
+--- at least FIT_MIN by card.MIN_H).
+function App:lower(c, box)
+  local scene, pad = self.store.scene, M.INK_PAD
+  local r = { x = c.x, y = c.y, w = max(S.FIT_MIN, ceil(box.w) + 2 * pad), h = max(card.MIN_H, ceil(box.h) + 2 * pad) }
+  local z
+  for _, o in ipairs(S.query(scene, r)) do
+    if o.id ~= c.id then
+      local oz = S.z(scene, o.id)
+      if not z or oz < z then z = oz end
+    end
+  end
+  if not z then return end
+  S.remove(scene, c.id)
+  S.add(scene, c, z)
+  log("new ink card", c.id, "goes under card", scene.cards[z + 1].id)
 end
 
 --- An ink card's ink starts INK_PAD inside it, and the card is as wide as

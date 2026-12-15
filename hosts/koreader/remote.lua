@@ -56,7 +56,9 @@ What Claude does now, for the status line and the auto-answer:
   r.asking   an ask is on its way, before Claude's first text (or it waits
              while the bridge's Claude still answers another, Remote:ask)
   r.queued   a press that waits behind r.asking for Claude to be free (Remote:ask)
-  r.waiting  an agent that listens took the ask (AGENT_WAIT at most)
+  r.waiting  an agent that listens took the ask (AGENT_WAIT at most), or
+             the bridge queued it for a Claude session (r.waiting.queued,
+             QUEUED_WAIT at most)
   r.editing  Claude writes an edit of a page (EDIT_WAIT at most)
 ]]
 
@@ -73,6 +75,8 @@ M.REPORT_DELAY = 4 -- seconds: a change on a page is reported to the bridge this
 M.REPORT_MAX_WAIT = 30 -- seconds: while the pen is near, a report waits at most this long
 M.NEW_DOC_TRIES = 5 -- tries of POST /kobo/new-document
 M.AGENT_WAIT = 300 -- seconds: an ask the agent took shows "Claude is thinking…" at most this long
+M.QUEUED_WAIT = 3600 -- seconds: an ask the bridge queued shows QUEUED_STATUS at most this long
+M.QUEUED_STATUS = "remote: Waiting: connect a Claude session (openui-tablet)" -- no Claude session has the ask yet
 M.EDIT_WAIT = 600 -- seconds: Claude writing an edit of a page shows in the status line at most this long
 M.BUSY_STATUS = 409 -- the bridge's reply to an ask while its Claude still answers another (bridge/src/ask.ts)
 M.BUSY_RETRY = 3 -- seconds: such an ask is sent again this long after, once no page or edit of Claude's streams
@@ -495,12 +499,14 @@ function Remote:postAsk(a, o, send)
     on_started = function(id, how)
       if self.stopped or self.asking ~= a then return end
       self.asking = nil
-      if how == "agent" then
-        -- The agent in the user's session answers, with a page or an edit.
-        self.log("ask, the agent that listens answers page", o.page)
-        local w = { page = o.page }
+      if how == "agent" or how == "queued" then
+        -- The agent in the user's session answers, with a page or an edit;
+        -- "queued": once a Claude session connects to the bridge.
+        local queued = how == "queued"
+        self.log(queued and "ask queued, no Claude session yet, page" or "ask, the agent that listens answers page", o.page)
+        local w = { page = o.page, queued = queued or nil }
         self.waiting = w
-        UIManager:scheduleIn(M.AGENT_WAIT, function()
+        UIManager:scheduleIn(queued and M.QUEUED_WAIT or M.AGENT_WAIT, function()
           if self.waiting == w then
             self.waiting = nil
             self.A.reading()
@@ -585,6 +591,8 @@ function Remote:statusText(o)
     return "remote: connecting to " .. self.base
   elseif self.page or (o.live and self.edit) then
     return "remote: Claude is writing"
+  elseif self.waiting and self.waiting.queued and not (self.asking or self.queued) then
+    return M.QUEUED_STATUS
   elseif self.asking or self.queued or self.waiting then
     return "remote: Claude is thinking…"
   elseif self.editing or self.edit then

@@ -123,11 +123,27 @@ If the server does not show up, look at `~/Library/Logs/Claude/mcp-server-openui
 
 The first start takes a few seconds, because npx downloads the package from npm.
 
-Answers to the user's handwriting come from the bridge's own Claude. It uses the Claude Code login on the Mac when the `claude` command is found, or `ANTHROPIC_API_KEY`. The key goes in the environment, or in one line `ANTHROPIC_API_KEY=...` in `~/.openui-lua/bridge.env`. Tell the user to create that file themselves. Do not ask them to paste a key to you.
+The bridge does not answer the user's handwriting itself, and it needs no API key for that. The question goes to the user's own Claude Code session. That session must be started with the channel flag (Step 7).
 
 Check: from the Mac, `curl http://<mac address>:8787/health` answers `ok` (the bridge runs while the MCP client is open). Then use the `state` tool of `openui-tablet`. It reports whether the Kobo is connected.
 
-## Step 7: Optional, updates over Wi-Fi
+## Step 7: Start Claude Code with the channel flag
+
+Tell the user to quit Claude Code and start it again like this, in a terminal:
+
+```sh
+claude --dangerously-load-development-channels server:openui-tablet
+```
+
+- The first time, Claude Code shows a warning. The user chooses **I am using this for local development**. Say that this is expected, because channels are a research preview and this server is not on Anthropic's list yet.
+- It must be an interactive session. With `claude -p` the flag is ignored and nothing arrives.
+- It needs a claude.ai login or a Console API key. On a Team or Enterprise plan, an admin must enable channels first ([Claude Code channels docs](https://code.claude.com/docs/en/channels)). On Pro and Max, no admin step is needed.
+- The user starts Claude this way each time they want to answer the tablet. Without the flag, the Kobo shows `Waiting: connect a Claude session (openui-tablet)`, and the question is kept until a session connects.
+- Claude Desktop has no channels. There, a question waits until a chat calls `wait_for_action`. Do not promise more.
+
+Check: write a word on the Kobo and underline it. The answer appears under the writing after a few seconds. If it shows `Waiting: connect a Claude session`, the session was not started with the flag. Ask the user to restart it.
+
+## Step 8: Optional, updates over Wi-Fi
 
 Without this, each update needs the USB cable. With it, `install --ssh` updates the plugin over Wi-Fi. Ask the user if they want it. It uses KOReader's SSH server ([KOReader wiki, SSH](https://github.com/koreader/koreader/wiki/SSH)).
 
@@ -140,17 +156,20 @@ On some KOReader versions the menu path may differ a little. If the entry is not
 
 ## How to use it (tell the user)
 
-- Write on the canvas with the pen. Underline what you wrote, and Claude answers under your writing.
-- To get a new answer, write more close to it (on the same line or the next line) and underline again.
+- Write on the canvas with the pen. Underline what you wrote, and Claude answers under your writing. The underline may have curled ends and a gentle arc.
+- To get a new answer, write more close to the old one (within about 12 mm) and underline again. The answer is written again in place.
+- To choose a follow-up or a button, circle it (or tap it).
 - Tap a folded item (a section with an arrow) to open it.
-- Strike through a card to remove it.
+- Strike through a card or item to remove it.
+- Scribble over ink to rub it out.
 - Settings: Tools > OpenUI settings. "Answer when I" has two choices, "Underline" (the default) and "Pause" (Claude answers when the pen has been away a moment).
 
 ## Troubleshooting
 
 | Problem | What to check |
 | --- | --- |
-| The Kobo shows no answer | Is Wi-Fi on, and is the Kobo awake? An asleep Kobo or one with Wi-Fi off cannot reach the Mac. Is Claude Code or Claude Desktop open (it runs the bridge)? |
+| The Kobo shows no answer | Is Wi-Fi on, and is the Kobo awake? An asleep Kobo or one with Wi-Fi off cannot reach the Mac. Is Claude Code open (it runs the bridge), and was it started with `--dangerously-load-development-channels server:openui-tablet` (Step 7)? |
+| The Kobo says `Waiting: connect a Claude session (openui-tablet)` | No Claude session can take the question. Start Claude Code with the channel flag (Step 7). On Team or Enterprise, check that an admin enabled channels. |
 | The Kobo cannot reach the Mac | The Mac and the Kobo must be on the same network. A VPN on the Mac, a guest Wi-Fi, or the macOS firewall can block devices on the local network. Allow `node` in System Settings > Network > Firewall. From another device on the Wi-Fi, `curl http://<mac address>:8787/health` should print `ok`. |
 | The address is wrong or changed | On the Kobo: Tools > OpenUI settings > Bridge address, and type `http://<Mac address>:8787`. Or run `install` again with `--bridge-url`. |
 | "port 8787 is used by another program" | Another program uses the port. Stop it, or set `BRIDGE_PORT` to another number (in the MCP server's environment) and set the same port in the Kobo's Bridge address. |
@@ -160,6 +179,7 @@ On some KOReader versions the menu path may differ a little. If the entry is not
 
 ## Sources checked on 15 Dec 2026
 
+- Claude Code channels: https://code.claude.com/docs/en/channels and https://code.claude.com/docs/en/channels-reference (research preview, the development flag and its warning, interactive only, admin setting for Team and Enterprise).
 - KOReader wiki, Installation on Kobo devices: https://github.com/koreader/koreader/wiki/Installation-on-Kobo-devices (the NickelMenu method, firmware 4.6 or newer, the `.adds/nm/koreader` line, the `ExcludeSyncFolders` line).
 - NickelMenu: https://pgaskin.net/NickelMenu/ (install steps, "not currently compatible with firmware 5.x", tested on 4.20.14622 to 4.31.19086).
 - KOReader release v2026.07.1 has the assets `koreader-kobo-v2026.07.1.zip` and `koreader-kobov5-v2026.07.1.zip` (GitHub API).

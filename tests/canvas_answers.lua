@@ -616,6 +616,33 @@ do -- Answer when I underline: plain writing never asks; an underline does; reth
     and bp.underline == nil and bp.replace == nil)
 end
 
+do -- the user's real strokes (tests/kobo_underline.lua, user 16 Dec): "Yes ?" and two wavy lines under it ask once
+  local real = dofile(L.ROOT .. "/tests/kobo_underline.lua").strokes()
+  local host = fake_host.new{ library = lib, auto = true, answer_when = "underline" }
+  host.store:addCard{ id = "ink-y", kind = "blank", x = 40, y = 120, w = 700, h = 520, ink = {},
+    size = { min_w = 320, max_w = 800 } }
+  local e = host.live:get("ink-y")
+  local c = S.get(host.store.scene, "ink-y")
+  -- Each stroke a group of its own (a slow hand), kept as the pen keeps it; the
+  -- dot of the "?" (a tap) is kept but is no new writing (koreader.sheet).
+  local asks_after = {}
+  for i, st in ipairs(real) do
+    e.sheet:stash()
+    c.page.ink[#c.page.ink + 1] = st
+    e.sheet:mapInk()
+    if i ~= 8 then host:wrote("ink-y", { strokes = { st } }) end
+    K.advance(1.5)
+    asks_after[i] = #K.streams.asks
+  end
+  ok("real: the lines above and the letters ask nothing", asks_after[7] == 0 and asks_after[8] == 0,
+    asks_after[2] .. " " .. asks_after[7])
+  ok("real: the first wavy line under \"Yes ?\" asks at once", asks_after[9] == 1, asks_after[9])
+  local b = K.streams.asks[1] and decode(K.streams.asks[1].opts.body)
+  ok("real: as an underline", b and b.underline == true and b.page == "ink-y")
+  ok("real: the second line right after it asks nothing more (a double underline)", asks_after[10] == 1,
+    asks_after[10])
+end
+
 do -- a wide answer: X-OpenUI-Layout on an answer page (the bridge's Claude's openui-layout block)
   local function wide_host()
     local host, listen = fake_host.new{ library = lib, tools = true }

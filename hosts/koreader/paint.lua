@@ -24,6 +24,7 @@ pen-pressure pattern wherever they are drawn.
 local Blitbuffer = require("ffi/blitbuffer")
 local Device = require("device")
 local Font = require("ui/font")
+local FontList = require("fontlist")
 local ImageWidget = require("ui/widget/imagewidget")
 local TextWidget = require("ui/widget/textwidget")
 local lfs = require("libs/libkoreader-lfs")
@@ -52,6 +53,29 @@ P.FONTS = {
 P.HANDS = {
   caveat = P.FONTS.prose,
 }
+
+-- Characters no font of a role has, such as emoji (😀 🎄 🎁), come from Noto
+-- Emoji (monochrome, SIL OFL 1.1, fonts/openui/ like the others). This is
+-- KOReader's own mechanism: TextWidget shapes with xtext, which looks up every
+-- character the face lacks in the fonts of Font.fallbacks (ui/font.lua), in
+-- order, when it measures and when it draws, so P.text_width and P.text give
+-- the same width. Noto Emoji goes last, so it only gets what no other font
+-- has (✓ ★ ♥ keep their glyphs); it is drawn in the text's colour, at the
+-- face's size, on its baseline. xtext reads 15 fallbacks at most.
+P.EMOJI = "openui/NotoEmoji-VF.ttf"
+local MAX_FALLBACKS = 15
+
+local function add_fallback(file)
+  local list = Font.fallbacks
+  if type(list) ~= "table" then return end
+  for _, f in ipairs(list) do
+    if f == file then return end
+  end
+  -- A missing file is left out: KOReader would look for it again for every face.
+  if lfs.attributes(FontList.fontdir .. "/" .. file, "mode") ~= "file" then return end
+  table.insert(list, math.min(#list + 1, MAX_FALLBACKS), file)
+end
+add_fallback(P.EMOJI)
 
 P.INK = Blitbuffer.COLOR_BLACK
 P.PAPER = Blitbuffer.COLOR_WHITE

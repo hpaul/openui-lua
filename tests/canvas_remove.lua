@@ -10,14 +10,7 @@
 --
 -- Usage: luajit tests/canvas_remove.lua   or   lua tests/canvas_remove.lua
 
-local function script_dir()
-  local src = debug.getinfo(1, "S").source
-  local path = src:sub(1, 1) == "@" and src:sub(2) or src
-  return path:match("^(.*)/[^/]*$") or "."
-end
-package.path = script_dir() .. "/?.lua;" .. package.path
-
-local L = require("canvas_lib")
+local L = dofile((debug.getinfo(1, "S").source:match("^@(.*)/[^/]*$") or ".") .. "/lib.lua")
 local Sc = require("eink.canvas.scene")
 local P = require("eink.canvas.place")
 local G = require("eink.canvas.geom")
@@ -40,7 +33,47 @@ do -- plan: what goes together
   ok("a card not there: nothing", #RM.plan(sc, "nope") == 0 and #RM.plan(nil, "w") == 0 and #RM.plan(sc, nil) == 0)
 end
 
+do -- plan of several cards (Claude's remove_cards): merged, the asked ones first
+  local sc = Sc.new()
+  Sc.add(sc, { id = "w", x = 0, y = 0, w = 300, h = 200 })
+  Sc.add(sc, { id = "a1", x = 400, y = 0, w = 300, h = 200, from = "w" })
+  Sc.add(sc, { id = "a2", x = 400, y = 300, w = 300, h = 200, from = "a1" })
+  Sc.add(sc, { id = "a3", x = 0, y = 300, w = 300, h = 200, from = "w" })
+  local all, asked = RM.plan(sc, { "a1", "a3", "nope", "a1" })
+  ok("a list: every card's plan, merged once, asked ones first", join(all) == "a1,a3,a2" and asked == 2,
+    join(all) .. " " .. tostring(asked))
+  local one, n = RM.plan(sc, "w")
+  ok("one id: as before, one asked", join(one) == "w,a1,a3,a2" and n == 1)
+  ok("nothing there: none asked", select(2, RM.plan(sc, { "nope" })) == 0 and select(2, RM.plan(nil, "w")) == 0)
+end
+
+do -- which cards Claude may delete (user, 14 Dec: only its own answers)
+  local sc = Sc.new()
+  Sc.add(sc, { id = "w", x = 0, y = 0, w = 300, h = 200 })
+  Sc.add(sc, { id = "a1", x = 400, y = 0, w = 300, h = 200, from = "w" })
+  Sc.add(sc, { id = "a2", x = 400, y = 300, w = 300, h = 200, from = "a1" })
+  Sc.add(sc, { id = "b", x = 0, y = 300, w = 300, h = 200, from = "w" })
+  Sc.add(sc, { id = "inked", x = 0, y = 600, w = 300, h = 200, from = "w" })
+  Sc.add(sc, { id = "pg", x = 400, y = 600, w = 300, h = 200 })
+  local wrote = function(c) return c.id == "inked" or c.id == "a2" end
+  local p = RM.claude(sc, { "b", "w", "inked", "a1", "pg", "gone", "b", 7 }, wrote)
+  local why = {}
+  for _, r in ipairs(p.refused) do why[r.id] = r.why end
+  ok("only its own answers that nobody wrote on", join(p.asked) == "b", join(p.asked))
+  ok("the user's writing: refused", why.w == RM.REFUSE.writing)
+  ok("a page that answers nothing: refused", why.pg == RM.REFUSE.writing)
+  ok("an answer the user wrote on: refused", why.inked == RM.REFUSE.wrote)
+  ok("an answer whose follow-up the user wrote on: refused (it would go too)", why.a1 == RM.REFUSE.wrote_answer)
+  ok("a card not there: refused", why.gone == RM.REFUSE.gone)
+  ok("each id once; a non-string is skipped", #p.refused == 5, #p.refused)
+  ok("bad input: nothing asked, nothing raised", #RM.claude(nil, { "b" }).asked == 0 and #RM.claude(sc, nil).asked == 0
+    and RM.claude(sc, { "b" }, "junk").asked[1] == "b")
+end
+
 do -- the question
+  ok("several cards: plural, the answers that go along counted",
+    RM.question(1, 3) == "Delete these 4 cards?" and RM.question(0, 2) == string.format(RM.ASK_CARDS, 2), RM.question(1, 3))
+  ok("one card asked: as the delete mark's", RM.question(0, 1) == RM.ASK and RM.question(2, 1) == RM.question(2))
   ok("no answers", RM.question(0) == RM.ASK and RM.ASK == "Delete this card?")
   ok("one answer", RM.question(1) == RM.ASK_ANSWER)
   ok("three answers", RM.question(3) == "Delete this card and its 3 answers?", RM.question(3))

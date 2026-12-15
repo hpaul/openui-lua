@@ -37,6 +37,11 @@ T.rough = {
 -- (Stack and Card `gap`; "none" is 0).
 T.space = { xs = 12, s = 24, m = 36, l = 48, xl = 72, ["2xl"] = 96 }
 
+-- The look of a page, as scales of the token sizes: its type size and
+-- spacing, and the type sizes of the header and the status line. The paper
+-- app and the canvas's cards use them, so a page reads the same in both.
+T.page = { scale = 1.0, space = 0.85, chrome = 0.85, status = 0.75 }
+
 -- Type roles. `font` names a host font slot; the host maps it to a file.
 T.type = {
   prose = { size = 54, font = "prose" },

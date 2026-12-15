@@ -17,11 +17,10 @@ import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { zstdDecompressSync } from "node:zlib";
-import { KOREADER, koboRun, RECONNECT_HINT, sshArgs } from "./ssh.mts";
-import { KittyView, measure } from "./term.mts";
+import { fail, kobo, KOREADER, koboRun, RECONNECT_HINT, RECONNECT_S, REPO } from "./ssh.mts";
+import { CLEAR_LINE, KittyView, measure } from "./term.mts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const REPO = resolve(HERE, "../../..");
 const BUILD = join(REPO, ".local/kobo-demo");
 
 const USAGE = `usage: tools/kobo/mirror.sh [HOST] [--term | --window] [--record FILE.mp4] [--fps N] [--height POINTS]
@@ -56,11 +55,6 @@ const PATTERN = "[K]OBO_MIRROR=1";
 const BOOT =
   `exec nice -n 19 ${KOREADER}/luajit -e ` +
   `"${TAG} local n=tonumber(io.read()) local s=io.read(n) assert(loadstring(s,[[=kobo-grab]]))()"`;
-
-function fail(message: string): never {
-  process.stderr.write(`${message}\n`);
-  process.exit(2);
-}
 
 function parseArgs(argv: string[]): Options {
   const rex = /rex/i.test(process.env["TERM_PROGRAM"] ?? "") || process.env["REX_BLOCK"] !== undefined;
@@ -259,7 +253,7 @@ class Session {
 
   constructor(host: string, script: Buffer, onEnd: (s: Session, code: number) => void) {
     this.onEnd = onEnd;
-    this.child = spawn("ssh", [...sshArgs(host), BOOT], { stdio: ["pipe", "pipe", "pipe"], detached: true });
+    this.child = kobo(host, BOOT, { stdio: ["pipe", "pipe", "pipe"], detached: true });
     this.child.stdin?.on("error", () => {});
     this.child.stdin?.write(script);
     this.child.stdout?.on("data", (d: Buffer) => this.data(d));
@@ -378,7 +372,7 @@ function note(message: string): void {
     notes.push(message);
     kitty.setStatus(message.split("\n")[0] ?? "");
   } else {
-    process.stderr.write(`${process.stderr.isTTY ? "\r\x1b[K" : ""}${message}\n`);
+    process.stderr.write(`${process.stderr.isTTY ? CLEAR_LINE : ""}${message}\n`);
   }
 }
 
@@ -398,7 +392,7 @@ async function connect(): Promise<void> {
   retry = undefined;
   if (closing) return;
   // A loop left from an earlier run (or a lost connection) goes first.
-  const old = await koboRun(opts.host, `pkill -f '${PATTERN}'; true`, 8000);
+  const old = await koboRun(opts.host, `pkill -f '${PATTERN}'; true`);
   if (closing) return;
   if (old.code !== 0) {
     lost(old.err.trim() || "no answer");
@@ -414,9 +408,9 @@ function lost(why: string): void {
   viewerSubtitle(connectedOnce ? "connection lost, reconnecting..." : "connecting...");
   if (!lostSince) {
     lostSince = Date.now();
-    note(`${connectedOnce ? "Lost the Kobo" : "Cannot reach the Kobo"} (${why}). Retrying every 3 s.\n${RECONNECT_HINT}`);
+    note(`${connectedOnce ? "Lost the Kobo" : "Cannot reach the Kobo"} (${why}). Retrying every ${RECONNECT_S} s.\n${RECONNECT_HINT}`);
   }
-  retry = setTimeout(() => void connect(), 3000);
+  retry = setTimeout(() => void connect(), RECONNECT_S * 1000);
 }
 
 function ended(s: Session, code: number): void {
@@ -470,7 +464,7 @@ const statusTimer = setInterval(() => {
       ];
   const line = parts.filter(Boolean).join(" | ");
   if (kitty) kitty.setStatus(line);
-  else if (process.stderr.isTTY) process.stderr.write(`\r\x1b[K${line}`);
+  else if (process.stderr.isTTY) process.stderr.write(`${CLEAR_LINE}${line}`);
   else if (++statusTicks % 10 === 0) process.stderr.write(`${line}\n`); // not a terminal: a line every 10 s
 }, 1000);
 statusTimer.unref();
@@ -512,7 +506,7 @@ async function shutdown(code = 0): Promise<void> {
     if (process.stdin.isTTY) process.stdin.setRawMode(false);
     process.stdin.pause();
     for (const n of notes) process.stderr.write(`${n}\n`);
-  } else if (process.stderr.isTTY) process.stderr.write("\r\x1b[K");
+  } else if (process.stderr.isTTY) process.stderr.write(CLEAR_LINE);
   if (recorder) await recorder.finish();
   if (viewer && viewer.exitCode === null) viewer.kill();
   if (s && !s.ended) await new Promise<void>((res) => s.child.once("close", () => res()));
@@ -531,7 +525,6 @@ async function shutdown(code = 0): Promise<void> {
   const r = await koboRun(
     opts.host,
     `sleep 1; n=$(ps | grep -c '${PATTERN}'); [ "$n" = 0 ] || pkill -f '${PATTERN}'; echo $n`,
-    8000,
   );
   const n = r.out.trim();
   if (r.code !== 0) process.stderr.write("Could not check the Kobo; its mirror loop stops by itself within 8 s without this Mac.\n");

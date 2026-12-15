@@ -22,22 +22,10 @@ local B = require("eink.box")
 local bleed = require("eink.bleed")
 
 local str, filled, seed, strokes = D.str, D.filled, D.seed, D.strokes
-local text_line, ring = D.text_line, D.ring
+local text_line, text_ops, ring = D.text_line, D.text_ops, D.ring
 local max, floor = math.max, math.floor
 
 local H = {}
-
-local function text_ops(ops, lines, role, bold)
-  for _, l in ipairs(lines) do
-    ops[#ops + 1] = { op = "text", text = l.text, x = l.x, y = l.y, role = role, bold = bold }
-  end
-end
-
-local function fill(c)
-  local w = c:w()
-  if w[1] == "fit" then return { "grow" } end
-  return w
-end
 
 local CROSS_ROW = { start = "top", center = "center", ["end"] = "bottom" }
 local CROSS_COL = { start = "left", center = "center", ["end"] = "right" }
@@ -105,7 +93,7 @@ end
 H.Card = {
   declare = function(c, node, key)
     -- Cards share a row's room (CSS flex: 1) and stretch across a column.
-    local w = c.row and (c.share and { "fixed", c.share } or { "grow" }) or fill(c)
+    local w = c.row and (c.share and { "fixed", c.share } or { "grow" }) or c:fill_w()
     if not node.parent then
       -- The answer's outer card is the page itself: no frame, no padding.
       local o = flex(c, node, c.sp.m)
@@ -147,27 +135,70 @@ H.Card = {
   end,
 }
 
---- Sections that fold on a screen are all open on paper: each title gets
---- a small hand chevron pointing down (an open fold), its content lines up
---- under the title, and a fine pen rule separates the sections.
+--- What the host keeps for the component drawn under `key`
+--- (env.selected[key], from its "page" taps): a whole number from `lo` to
+--- `n`, else `default` (a value from the host's store is not trusted).
+local function kept(env, key, lo, n, default)
+  local v = env.selected and env.selected[key]
+  if type(v) ~= "number" or v ~= floor(v) or v < lo or v > n then return default end
+  return v
+end
+
+--- The page the host keeps for a Tabs or Carousel (1 by default).
+local function selected(env, key, n) return kept(env, key, 1, n, 1) end
+
+--- Whether item i (of n) of the folding component under `key` is open
+--- (user, 15 Dec; the reference renderers): an Accordion opens one item at
+--- a time, the first by default (env.selected[key]: the open item, 0 for
+--- none); a foldable SectionBlock opens each section on its own, the first
+--- by default (env.selected[key .. "." .. i]: 1 open, 0 closed). Also the
+--- key and page of the item's "page" tap; none when it never folds (a
+--- SectionBlock with isFoldable false).
+local function fold_of(env, node, key, kind, i, n)
+  if kind == "AccordionItem" then
+    local open = kept(env, key, 0, n, 1) == i
+    return open, key, open and 0 or i
+  end
+  if node.props.isFoldable == false then return true end
+  local k = key .. "." .. i
+  local open = kept(env, k, 0, 1, i == 1 and 1 or 0) == 1
+  return open, k, open and 0 or 1
+end
+
+--- Sections that fold: each title gets a small hand chevron, pointing down
+--- when the section is open and right when it is closed; an open section's
+--- content lines up under the title, a closed one shows its title only; a
+--- fine pen rule separates the sections. The title row is a "page" tap
+--- (an item "fold:<key>:<i>" with no ink) that opens or closes it.
 local function sections(kind)
   local function chevron_w(c, l) return l * 0.42 + c.sp.s end
+  local function count(node)
+    local n = 0
+    for _, sec in ipairs(node.children) do
+      if sec.type == kind then n = n + 1 end
+    end
+    return n
+  end
   return {
     declare = function(c, node, key)
       local l = c:lh("label")
-      c:open(node.id, { dir = "col", gap = c.sp.s, w = fill(c), h = c:h() })
+      local n, k = count(node), 0
+      c:open(node.id, { dir = "col", gap = c.sp.s, w = c:fill_w(), h = c:h() })
       local first = true
       for i, sec in ipairs(node.children) do
         if sec.type == kind then
+          k = k + 1
           if not first then c:leaf(node.id .. ":rule" .. i, { w = { "grow" }, h = { "fixed", 0 } }) end
           first = false
           c:open(sec.id, { dir = "row", w = { "grow" } })
           c:space(chevron_w(c, l), true)
           c:open(nil, { dir = "col", gap = c.sp.xs, pad = { 0, 0, 0, c.sp.xs }, w = { "grow" } })
           c:text(sec.id .. ":title", str(sec.props.trigger) or "", "label", true)
-          c:within({ "grow" }, nil, c.avail, function()
-            for j, ch in ipairs(sec.children) do c:node(ch, key .. "." .. i .. "." .. j) end
-          end)
+          if fold_of(c.env, node, key, kind, k, n) then
+            c:within({ "grow" }, nil, c.avail, function()
+              for j, ch in ipairs(sec.children) do c:node(ch, key .. "." .. i .. "." .. j) end
+            end)
+          end
           c:close()
           c:close()
         end
@@ -181,22 +212,41 @@ local function sections(kind)
       local item = p:add(node, b.x, b.y, b.w, b.h)
       local l = p:lh("label")
       local cw = l * 0.42
+      local n, k = count(node), 0
       for i, sec in ipairs(node.children) do
         local sb = p:box(sec.id)
+        if sec.type == kind then k = k + 1 end
         if sec.type == kind and sb then
           local rb = p:box(node.id .. ":rule" .. i)
           if rb then
             local s = seed(key, "between", i)
             strokes(item.ops, hand.line(b.x, rb.y, b.x + b.w, rb.y, T.style("rule"), s), T.pen.fine, s)
           end
+          local open, fkey, target = fold_of(p.env, node, key, kind, k, n)
           local sec_item = p:add(sec, sb.x, sb.y, sb.w, sb.h)
           local my = sb.y + l * 0.42
           local st = T.style("mark")
           local s1, s2 = seed(key, "chev1", i), seed(key, "chev2", i)
-          strokes(sec_item.ops, hand.line(b.x, my, b.x + cw / 2, my + cw * 0.55, st, s1), T.pen.medium, s1)
-          strokes(sec_item.ops, hand.line(b.x + cw / 2, my + cw * 0.55, b.x + cw, my, st, s2), T.pen.medium, s2)
-          text_ops(sec_item.ops, p:lines(sec.id .. ":title"), "label", true)
-          for j, ch in ipairs(sec.children) do p:node(ch, key .. "." .. i .. "." .. j) end
+          if open then
+            strokes(sec_item.ops, hand.line(b.x, my, b.x + cw / 2, my + cw * 0.55, st, s1), T.pen.medium, s1)
+            strokes(sec_item.ops, hand.line(b.x + cw / 2, my + cw * 0.55, b.x + cw, my, st, s2), T.pen.medium, s2)
+          else
+            -- The open chevron turned a quarter: its tip to the right, at the open one's middle.
+            local cy, x0, x1 = my + cw * 0.275, b.x + cw * 0.225, b.x + cw * 0.775
+            strokes(sec_item.ops, hand.line(x0, cy - cw / 2, x1, cy, st, s1), T.pen.medium, s1)
+            strokes(sec_item.ops, hand.line(x1, cy, x0, cy + cw / 2, st, s2), T.pen.medium, s2)
+          end
+          local lines = p:lines(sec.id .. ":title")
+          text_ops(sec_item.ops, lines, "label", true)
+          if fkey then
+            local last = lines[#lines]
+            local bottom = max(sb.y + l, last and (last.y + last.h) or sb.y)
+            local tap = p:add({ id = "fold:" .. key .. ":" .. k }, b.x, sb.y, b.w, bottom - sb.y, {}, "page")
+            tap.key, tap.page = fkey, target
+          end
+          if open then
+            for j, ch in ipairs(sec.children) do p:node(ch, key .. "." .. i .. "." .. j) end
+          end
         end
       end
     end,
@@ -216,13 +266,6 @@ end
 H.SectionBlock = sections("SectionItem")
 H.Accordion = sections("AccordionItem")
 
---- The page the host keeps for a Tabs or Carousel (1 by default).
-local function selected(env, key, n)
-  local sel = env.selected and env.selected[key] or 1
-  if sel < 1 or sel > n then sel = 1 end
-  return sel
-end
-
 local function tabs_of(node)
   local tabs = {}
   for _, ch in ipairs(node.children) do
@@ -241,7 +284,7 @@ H.Tabs = {
     if #tabs == 0 then return false end
     local sel = selected(c.env, key, #tabs)
     local pad, xs = c.sp.s, c.sp.xs
-    c:open(node.id, { dir = "col", gap = c.sp.s, w = fill(c), h = c:h() })
+    c:open(node.id, { dir = "col", gap = c.sp.s, w = c:fill_w(), h = c:h() })
     local avail = c:width_of(node.id, c.avail)
     local widths = {}
     for i, tab in ipairs(tabs) do widths[i] = c:text_width(tab_name(tab, i), "label", i == sel) + 2 * pad end
@@ -315,7 +358,7 @@ H.Carousel = {
     if #slides == 0 then return false end
     local sel = selected(c.env, key, #slides)
     local pad = card_pad(c.sp)
-    c:open(node.id, { dir = "col", pad = pad, gap = c.sp.s, w = fill(c), h = c:h() })
+    c:open(node.id, { dir = "col", pad = pad, gap = c.sp.s, w = c:fill_w(), h = c:h() })
     c:within({ "grow" }, nil, (c.avail or c.env.width) - 2 * pad, function()
       for j, ch in ipairs(slides[sel]) do c:node(ch, key .. "." .. sel .. "." .. j) end
     end)

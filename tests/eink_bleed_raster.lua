@@ -10,12 +10,8 @@
 --
 -- Usage: luajit tests/eink_bleed_raster.lua   or   lua tests/eink_bleed_raster.lua
 
-local function script_dir()
-  local src = debug.getinfo(1, "S").source
-  local path = src:sub(1, 1) == "@" and src:sub(2) or src
-  return path:match("^(.*)/[^/]*$") or "."
-end
-local TESTS = script_dir()
+local L = dofile((debug.getinfo(1, "S").source:match("^@(.*)/[^/]*$") or ".") .. "/lib.lua")
+local TESTS = L.TESTS
 package.path = TESTS .. "/?.lua;" .. TESTS .. "/../adapters/?.lua;" .. package.path
 
 local harness = require("harness")
@@ -26,15 +22,8 @@ local clay = require("eink.clay")
 
 local floor, ceil, max, min, abs, sqrt, sin = math.floor, math.ceil, math.max, math.min, math.abs, math.sqrt, math.sin
 
-local pass, fail = 0, 0
-local function ok(name, cond, detail)
-  if cond then
-    pass = pass + 1
-  else
-    fail = fail + 1
-    print("FAIL " .. name .. (detail and (": " .. tostring(detail)) or ""))
-  end
-end
+local S = L.suite("eink_bleed_raster")
+local ok = S.ok
 
 if not clay.available() then
   print("eink_bleed_raster: the Clay module is not built for " .. _VERSION .. "; skipped")
@@ -171,5 +160,4 @@ for _, p in ipairs(PAGES) do
   ok(p[1] .. " streamed: every pixel inside its paint box", bad == 0, bad .. " outside, first " .. tostring(first))
 end
 
-print(string.format("eink_bleed_raster: %d passed, %d failed  (%s)", pass, fail, _VERSION .. (jit and (" / " .. jit.version) or "")))
-if fail > 0 then os.exit(1) end
+S.done()

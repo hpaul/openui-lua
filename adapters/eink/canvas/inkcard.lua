@@ -11,12 +11,16 @@ of its own, which is then asked about like a blank paper page.
                                  -- join: cards = { { id =, box =, reach = }, ... }
                                  -- (box: the card's ink in canvas units); the
                                  -- nearest within its reach, or nil
+  IC.takes(page, o)              -- whether an ink card takes new writing near it
+                                 -- (o.tilted, o.linked, o.answered: see below)
   IC.normalize(strokes, pad)     -- moves the strokes (in place) so their box
                                  -- starts at (pad, pad); returns the move dx, dy
                                  -- and the card size w, h (ink box + pad round it)
 
-The rule. New writing joins an ink card that is not answered yet when the
-gap between the new strokes' box and the card's ink box is at most the
+The rule. New writing joins an ink card that is not answered yet (or, with
+o.answered, one that is: the "underline" setting, where the user writes on
+under an answered question and underlines again to rethink the answer in
+place, koreader.canvas.answers) when the gap between the new strokes' box and the card's ink box is at most the
 card's reach: REACH (12 mm, eink.pen's group reach: the same distance that
 keeps strokes in one pen group) or LINE_REACH line heights of the card's
 own writing (eink.inkmap's line height estimate), whichever is larger. So a
@@ -33,6 +37,7 @@ an error.
 ]]
 
 local pen = require("eink.pen")
+local js = require("openui.js")
 local inkmap = require("eink.inkmap")
 
 local IC = {}
@@ -47,9 +52,7 @@ IC.T = {
   SEPARATE = 400,    -- px: the test's gap between two writings that stay apart
 }
 
-local function finite(v)
-  return type(v) == "number" and v == v and v ~= huge and v ~= -huge
-end
+local finite = js.is_finite
 
 function IC.bounds(strokes, dx, dy)
   dx, dy = finite(dx) and dx or 0, finite(dy) and dy or 0
@@ -97,6 +100,18 @@ function IC.pick(cards, box)
     end
   end
   return best and best.id or nil
+end
+
+--- Whether ink card `page` takes new writing written near it (see "The
+--- rule"): a blank card with no program, not tilted (o.tilted: its ink is in
+--- turned coordinates), and not answered (page.answered, or o.linked cards
+--- answer it) unless o.answered.
+function IC.takes(page, o)
+  if type(page) ~= "table" or page.kind ~= "blank" or page.text ~= "" then return false end
+  o = type(o) == "table" and o or {}
+  if o.tilted then return false end
+  if o.answered == true then return true end
+  return not page.answered and (finite(o.linked) and o.linked or 0) == 0
 end
 
 function IC.normalize(strokes, pad)

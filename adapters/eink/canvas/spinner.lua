@@ -33,15 +33,46 @@ at the place where the answer card will appear. Like Claude Code's spinner
     SP.frame(tick)         -- the frame (1..#FRAMES) shown at a tick
     SP.word(key)           -- the word an ask's key picks
 
+The waiting dots: while an answer card streams, the parts not written yet
+hold their place and draw nothing (eink.box placeholders); one set of dots
+shows where the next text goes, so the user sees Claude is still writing.
+Their place is the first placeholder in the card's items, which are in
+reading order (next_spot): the text streams in order, so that is the part
+written next. The dots move like a pen, one step per FRAME_S (a 3 s loop):
+
+    "·"  "··"  "···"  " ··"  "  ·"  ""     (DOTS_FRAMES)
+
+written one by one, then taken away one by one from the left. They are
+ink only (A2 and fast refreshes are black and white), small rough filled
+dots (eink.draw ink_dot), sized to the body text's line height. Each dot
+has its own seed (the card's key and the dot's number), never the tick's:
+no boil, so a frame that repeats changes no pixel and each step adds or
+takes one dot only (calmer than the spinner's symbol).
+
+    local d = SP.dots{ key = "ans-1", x = 64, y = 480, lh = 70, cam = cam, from = old }
+    -- x, y: the top left of the place that waits (canvas); lh: the body
+    -- text's line height (px); cam: to put the box on the screen's grid
+    -- (optional); from: the dots they replace (optional: their frame and
+    -- beat go on, so a move does not restart them)
+    SP.dots_rect(d)        -- their box in canvas units (all of it changes per step)
+    SP.dots_item(d)        -- the dots at d.tick: an item, box-local px
+    SP.dots_same(d, x, y, lh)  -- whether d are the dots for that place and size
+    SP.dots_frame(tick)    -- the frame (1..#DOTS_FRAMES) shown at a tick
+    SP.next_spot(items)    -- the first placeholder's box { x, y, w, h } (a
+                           -- copy) in layout items, or nil: where the next text goes
+    -- SP.start and SP.step time the dots as they time the spinner.
+
 Coordinates of items are box-local px (0, 0 at the box's top left).
 Pure Lua: no host calls, no globals, no clock inside (time is passed in).
 ]]
 
 local T = require("eink.tokens")
+local js = require("openui.js")
 local hand = require("eink.hand")
 local draw = require("eink.draw")
+local G = require("eink.canvas.geom")
 
-local floor, ceil, max = math.floor, math.ceil, math.max
+local floor, ceil, max, min = math.floor, math.ceil, math.max, math.min
 local sin, cos, rad = math.sin, math.cos, math.rad
 
 local M = {}
@@ -49,7 +80,7 @@ local M = {}
 M.FRAME_S = 0.5   -- s between two frames (about 2 frames/s); longer than one A2 of the symbol takes
 M.PAUSE_S = 0.25  -- s between looks while the view moves or the pen writes
 M.MAX_S = 660     -- s: a spinner gives up after this (longer than any wait for an answer: EDIT_WAIT 600 s)
-M.GRID = 16       -- px: the panel's refresh rows (plan §5.3)
+M.GRID = G.GRID   -- px: the panel's refresh rows (plan §5.3)
 M.H = 112         -- px: the box's height (7 rows of GRID)
 M.MIN_W = 432     -- px: the box's least width (27 columns of GRID)
 M.GLYPH = 88      -- px: the symbol's height (its arms' longest reach is half of it; about 80 px drawn)
@@ -96,7 +127,7 @@ local function styles()
 end
 local SINGLE, DOUBLE = styles()
 
-local function finite(v) return type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge end
+local finite = js.is_finite
 
 --- The frame (1..#FRAMES) shown at tick `tick` (0, 1, 2, ...).
 function M.frame(tick)
@@ -117,19 +148,23 @@ local function snap(v, cam_v, origin)
   return ceil(s / g) * g - origin + cam_v
 end
 
---- A spinner for the ask `key` at canvas point x, y (the answer's place).
-function M.new(o)
-  o = type(o) == "table" and o or {}
-  local key = tostring(o.key or "ask")
-  local x = finite(o.x) and floor(o.x) or 0
-  local y = finite(o.y) and floor(o.y) or 0
-  local cam = o.cam
-  -- On the screen's grid now, so its refreshes are not widened (the camera
-  -- may move later; the host aligns every refresh anyway).
+--- Canvas point x, y (whole px) moved right and down onto the screen's grid
+--- at camera `cam` (when there is one at scale 1), so the refreshes of a box
+--- there are not widened (the camera may move later; the host aligns every
+--- refresh anyway).
+local function on_grid(x, y, cam)
   if type(cam) == "table" and cam.scale == 1 and finite(cam.x) and finite(cam.y) then
     x = snap(x, cam.x, finite(cam.ox) and cam.ox or 0)
     y = snap(y, cam.y, finite(cam.oy) and cam.oy or 0)
   end
+  return x, y
+end
+
+--- A spinner for the ask `key` at canvas point x, y (the answer's place).
+function M.new(o)
+  o = type(o) == "table" and o or {}
+  local key = tostring(o.key or "ask")
+  local x, y = on_grid(finite(o.x) and floor(o.x) or 0, finite(o.y) and floor(o.y) or 0, o.cam)
   local sp = { key = key, seed = hand.seed(key), word = M.word(key), x = x, y = y, w = M.MIN_W, h = M.H,
     tick = 0, sent = nil, born = nil }
   local env = o.env
@@ -189,15 +224,16 @@ function M.symbol_item(sp)
   return { x = b.x, y = b.y, w = b.w, h = b.h, ops = ops }
 end
 
---- The first frame was shown at time t.
+--- The first frame was shown at time t (a spinner or dots).
 function M.start(sp, t)
   if not finite(t) then return end
   sp.sent, sp.born = t, t
 end
 
---- What to do at time t (see the header). Frames are FRAME_S apart at
---- least (so at most one refresh of the spinner is in flight), none while
---- `busy`; a frame held back by `busy` goes as soon as it is over.
+--- What to do at time t (see the header), for a spinner or dots (both
+--- keep tick, sent and born). Frames are FRAME_S apart at least (so at
+--- most one refresh of them is in flight), none while `busy`; a frame held
+--- back by `busy` goes as soon as it is over.
 function M.step(sp, t, busy)
   if not finite(t) then return false, nil end
   if not sp.sent then M.start(sp, t) end
@@ -208,6 +244,85 @@ function M.step(sp, t, busy)
   sp.tick = sp.tick + 1
   sp.sent = t
   return true, t + M.FRAME_S
+end
+
+-- The waiting dots (see the header) --------------------------------------------------------
+
+-- The dots inked in each frame, by their place (1 left, 3 right).
+M.DOTS_FRAMES = { { 1 }, { 1, 2 }, { 1, 2, 3 }, { 2, 3 }, { 3 }, {} }
+M.DOTS_R = 0.06      -- a dot's radius, as a share of the line height (about Caveat's full stop)
+M.DOTS_GAP = 0.28    -- between two dots' centres, as a share of the line height
+M.DOTS_Y = 0.68      -- the dots' centres below the line's top, as a share of the line height (near the baseline)
+M.DOTS_MIN_R = 2     -- px: the smallest dot
+M.DOTS_PAD = 4       -- px of paper round the dots' ink inside their box (wobble and jitter)
+M.DOTS_JITTER = 0.25 -- a dot's centre is off by up to this share of its radius (seeded per dot)
+M.DOTS_LH = { min = 12, max = 240, default = 64 } -- px: the line heights taken (others are clamped)
+
+--- The frame (1..#DOTS_FRAMES) shown at tick `tick` (0, 1, 2, ...).
+function M.dots_frame(tick)
+  return floor(finite(tick) and tick or 0) % #M.DOTS_FRAMES + 1
+end
+
+local function whole(v) return finite(v) and floor(v) or 0 end
+
+--- Dots for card `key` at the place that waits at canvas point x, y (see the header).
+function M.dots(o)
+  o = type(o) == "table" and o or {}
+  local key = tostring(o.key or "dots")
+  local lh = finite(o.lh) and o.lh > 0 and o.lh or M.DOTS_LH.default
+  lh = min(M.DOTS_LH.max, max(M.DOTS_LH.min, lh))
+  local r = max(M.DOTS_MIN_R, floor(lh * M.DOTS_R + 0.5))
+  local gap = floor(lh * M.DOTS_GAP + 0.5)
+  local pad, g = M.DOTS_PAD, M.GRID
+  local sx, sy = whole(o.x), whole(o.y)
+  local x, y = on_grid(sx, sy + floor(lh * M.DOTS_Y + 0.5) - r - pad, o.cam)
+  local d = { key = key, spot = { x = sx, y = sy, lh = lh }, x = x, y = y, r = r, gap = gap,
+    w = ceil((2 * r + 2 * gap + 2 * pad) / g) * g, h = ceil((2 * r + 2 * pad) / g) * g,
+    tick = 0, sent = nil, born = nil }
+  local from = o.from
+  if type(from) == "table" then
+    d.tick = finite(from.tick) and floor(from.tick) or 0
+    d.sent = finite(from.sent) and from.sent or nil
+    d.born = finite(from.born) and from.born or d.sent
+  end
+  return d
+end
+
+function M.dots_rect(d) return { x = d.x, y = d.y, w = d.w, h = d.h } end
+
+--- Whether dots d stand at the place x, y for line height lh.
+function M.dots_same(d, x, y, lh)
+  local s = d.spot
+  if not finite(lh) or lh <= 0 then lh = M.DOTS_LH.default end
+  lh = min(M.DOTS_LH.max, max(M.DOTS_LH.min, lh))
+  return s.x == whole(x) and s.y == whole(y) and s.lh == lh
+end
+
+--- The dots at d.tick as an item (box-local px): each dot seeded by its
+--- number, so it is drawn the same in every frame.
+function M.dots_item(d)
+  local ops = {}
+  local r, j = d.r, M.DOTS_JITTER * d.r
+  for _, i in ipairs(M.DOTS_FRAMES[M.dots_frame(d.tick)]) do
+    local rnd = hand.rng(hand.seed(d.key .. "/dot" .. i))
+    local cx = M.DOTS_PAD + r + (i - 1) * d.gap + (rnd() * 2 - 1) * j
+    local cy = M.DOTS_PAD + r + (rnd() * 2 - 1) * j
+    draw.ink_dot(ops, cx - r, cy - r, r, floor(rnd() * 2147483645) + 1)
+  end
+  return { x = 0, y = 0, w = d.w, h = d.h, ops = ops }
+end
+
+--- The box of the first placeholder (eink.layout items: placeholder = true)
+--- in `items`, as a copy, or nil.
+function M.next_spot(items)
+  if type(items) ~= "table" then return nil end
+  for _, it in ipairs(items) do
+    if type(it) == "table" and it.placeholder == true and finite(it.x) and finite(it.y) and finite(it.w)
+      and finite(it.h) then
+      return { x = it.x, y = it.y, w = it.w, h = it.h }
+    end
+  end
+  return nil
 end
 
 return M

@@ -8,7 +8,7 @@
 -- Lua 5.5) and tools/clay/build.sh lua54 (Lua 5.4).
 -- Usage: luajit tests/clay_rotate.lua   or   lua tests/clay_rotate.lua
 
-local L = dofile((debug.getinfo(1, "S").source:match("^@(.*)/[^/]*$") or ".") .. "/canvas_lib.lua")
+local L = dofile((debug.getinfo(1, "S").source:match("^@(.*)/[^/]*$") or ".") .. "/lib.lua")
 local build = jit and "luajit" or (_VERSION == "Lua 5.5" and "lua") or (_VERSION == "Lua 5.4" and "lua54") or nil
 if build then package.cpath = L.ROOT .. "/build/clay/" .. build .. "/?.so;" .. package.cpath end
 

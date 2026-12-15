@@ -14,27 +14,16 @@
 --   4. Finished statements stay out of `changed` while later ones stream.
 --   5. A state write evaluates and lists only the nodes that read that key.
 
-local function script_dir()
-  local src = debug.getinfo(1, "S").source
-  local path = src:sub(1, 1) == "@" and src:sub(2) or src
-  return path:match("^(.*)/[^/]*$") or "."
-end
-package.path = script_dir() .. "/?.lua;" .. package.path
+local L = dofile((debug.getinfo(1, "S").source:match("^@(.*)/[^/]*$") or ".") .. "/lib.lua")
+package.path = L.TESTS .. "/?.lua;" .. package.path
 
 local harness = require("harness")
 local openui = harness.openui
 local js, json = openui.js, openui.json
 local NODE = require("openui.session").NODE
 
-local pass, fail = 0, 0
-local function ok(name, cond, detail)
-  if cond then
-    pass = pass + 1
-  else
-    fail = fail + 1
-    print("FAIL " .. name .. (detail and (": " .. detail) or ""))
-  end
-end
+local S = L.suite("changesets")
+local ok = S.ok
 
 -- ---------------------------------------------------------------------------
 -- The mirror host
@@ -392,8 +381,5 @@ do
   ok("pristine default follows the new text", s:get("$v") == "b")
 end
 
-print(string.format("changesets: %d passed, %d failed (%d programs, %d streams, %d chunk steps, %d false changes)",
-  pass, fail, programs, streams, steps, total_false))
-print(string.format("runtime: %s", jit and jit.version or _VERSION))
-if fail > 0 then os.exit(1) end
-os.exit(0)
+S.done(string.format("%d programs, %d streams, %d chunk steps, %d false changes", programs, streams, steps,
+  total_false))

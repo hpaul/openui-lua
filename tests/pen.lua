@@ -6,12 +6,8 @@
 --
 -- Usage: luajit tests/pen.lua   or   lua tests/pen.lua
 
-local function script_dir()
-  local src = debug.getinfo(1, "S").source
-  local path = src:sub(1, 1) == "@" and src:sub(2) or src
-  return path:match("^(.*)/[^/]*$") or "."
-end
-local TESTS = script_dir()
+local L = dofile((debug.getinfo(1, "S").source:match("^@(.*)/[^/]*$") or ".") .. "/lib.lua")
+local TESTS = L.TESTS
 package.path = TESTS .. "/?.lua;" .. TESTS .. "/../adapters/?.lua;" .. package.path
 
 local harness = require("harness")
@@ -25,15 +21,8 @@ local MM = pen.MM
 local CHAT = assert(openui.library(harness.read(harness.ROOT .. "/examples/library/openui-chat.json")))
 local pi, sin, cos = math.pi, math.sin, math.cos
 
-local pass, fail = 0, 0
-local function ok(name, cond, detail)
-  if cond then
-    pass = pass + 1
-  else
-    fail = fail + 1
-    print("FAIL " .. name .. (detail and (": " .. detail) or ""))
-  end
-end
+local S = L.suite("pen")
+local ok = S.ok
 
 -- Synthetic pen input ---------------------------------------------------------
 
@@ -764,5 +753,44 @@ do
   ok("e2e: a tap on Send sends the form", sent and sent.humanFriendlyMessage ~= nil)
 end
 
-print(string.format("pen: %d passed, %d failed  (%s)", pass, fail, _VERSION .. (jit and (" / " .. jit.version) or "")))
-if fail > 0 then os.exit(1) end
+-- Underline to ask (pen.underline) --------------------------------------------
+
+do
+  -- Two words of handwriting, 20 to 60 mm across, letters 5 mm tall, their bottom at y = 30 mm.
+  local function word(x0, w, top, t0)
+    local pts = {}
+    for i = 0, 8 do pts[#pts + 1] = mm(x0 + w * i / 8, (i % 2 == 0) and (top + 5) or top) end
+    return stroke(pts, t0)
+  end
+  local writing = { word(20, 18, 25, 0), word(42, 18, 25, 1) }
+  local bx, by, bw, bh = pen.bounds(writing)
+  local box = { x = bx, y = by, w = bw, h = bh }
+  local function line(x0, y0, x1, y1) return stroke({ mm(x0, y0), mm(x1, y1) }, 3) end
+  local U = pen.THRESHOLDS.underline
+  ok("underline: thresholds are named", type(U) == "table" and U.below > 0 and U.above > 0 and U.cover > 0
+    and U.slope > 0 and U.rise > 0)
+  ok("underline: a level line just under the writing asks", pen.underline({ line(20, 33, 58, 33) }, box) == true)
+  ok("underline: drawn right to left", pen.underline({ line(60, 33, 21, 33.5) }, box) == true)
+  ok("underline: touching the bottom of the letters", pen.underline({ line(22, 29.5, 60, 29.5) }, box) == true)
+  ok("underline: a slight slope is fine", pen.underline({ line(20, 31.5, 58, 35.5) }, box) == true)
+  ok("underline: a good part of the width is enough", pen.underline({ line(30, 33, 51, 33) }, box) == true)
+  ok("underline: a short dash stays ink", pen.underline({ line(20, 33, 28, 33) }, box) == false)
+  ok("underline: spanning too little of the writing stays ink", pen.underline({ line(20, 33, 36, 33) }, box) == false)
+  ok("underline: slanted stays ink", pen.underline({ line(20, 31, 58, 41) }, box) == false)
+  ok("underline: far below (the next line of writing) stays ink", pen.underline({ line(20, 40, 58, 40) }, box) == false)
+  ok("underline: through the middle of the letters (crossing out) is none",
+    pen.underline({ line(20, 27.5, 58, 27.5) }, box) == false)
+  ok("underline: above the writing is none", pen.underline({ line(20, 22, 58, 22) }, box) == false)
+  ok("underline: beside the writing is none", pen.underline({ line(70, 33, 110, 33) }, box) == false)
+  ok("underline: a wavy line stays ink", pen.underline({ stroke(zigzag(20, 32, 38, 3, 8, true)) }, box) == false)
+  ok("underline: no writing above, no underline", pen.underline({ line(20, 33, 58, 33) }, nil) == false)
+  -- Written in the same pen group as the words (quickly after them): its last stroke underlines the rest.
+  ok("underline: the last stroke of the writing's own group",
+    pen.underline({ writing[1], writing[2], line(20, 33, 58, 33) }) == true)
+  ok("underline: a group that ends with a word is none", pen.underline({ line(20, 33, 58, 33), writing[1] }) == false)
+  ok("underline: odd input is none, never an error", pen.underline(nil, box) == false
+    and pen.underline({ {} }, box) == false and pen.underline({ { { x = "a" } } }, box) == false
+    and pen.underline({ line(20, 33, 58, 33) }, { x = "a", y = 1, w = 2, h = 3 }) == false)
+end
+
+S.done()

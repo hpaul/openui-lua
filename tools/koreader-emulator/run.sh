@@ -11,6 +11,8 @@
 #                  file under core/, adapters/ or hosts/ changes)
 #   OPENUI_SCENARIO  a scenario file (scenarios/*.lua) the reload patch plays
 #                  through KOReader's input: pen strokes, taps, screenshots
+#   OPENUI_CANVAS_ON_START  0 (default here): the plugin does not open the canvas
+#                  at start as well, since the reload patch opens OPENUI_APP
 #   OPENUI_MOUSE_PEN=0  the right mouse button stays a finger (2-mouse-pen.lua)
 #   EMULATE_READER_FLASH  e-ink flash length in ms for full refreshes (default 100)
 #   EMULATE_READER_W, EMULATE_READER_H, EMULATE_READER_DPI  the screen size
@@ -48,6 +50,7 @@ ln -sfn "$repo/adapters/eink/fonts" "$emu_dir/fonts/openui"
 
 export EMULATE_READER_FLASH="${EMULATE_READER_FLASH:-100}"
 export OPENUI_REPO="$repo"
+export OPENUI_CANVAS_ON_START="${OPENUI_CANVAS_ON_START:-0}"
 
 # Start the built emulator directly (what `kodev run` does after building).
 # This skips kodev's rebuild step, so the build folder can move: the binaries

@@ -68,6 +68,22 @@ local function copy_cam(c)
   return { x = c.x, y = c.y, scale = c.scale, w = c.w, h = c.h, ox = c.ox, oy = c.oy }
 end
 
+--- Blits bitmap `bmp` into view bitmap `bb` with its top left at canvas
+--- point (x, y) of camera cam, clipped to view rect r; `alpha` blends it
+--- (alphablitFrom, when bb has it). True when any of it was in r.
+function M.blit_at(bb, bmp, cam, x, y, r, alpha)
+  local sx, sy = C.to_screen(cam, x, y)
+  local bx, by = floor(sx - cam.ox + 0.5), floor(sy - cam.oy + 0.5)
+  local i = G.intersect({ x = bx, y = by, w = bmp:getWidth(), h = bmp:getHeight() }, r)
+  if not i then return false end
+  if alpha and bb.alphablitFrom then
+    bb:alphablitFrom(bmp, i.x, i.y, i.x - bx, i.y - by, i.w, i.h)
+  else
+    bb:blitFrom(bmp, i.x, i.y, i.x - bx, i.y - by, i.w, i.h)
+  end
+  return true
+end
+
 function M.new(opts)
   local self = setmetatable({}, View)
   self.BB = opts.BB
@@ -121,24 +137,15 @@ local function draw_card(self, cam, card, r, st, dx, dy)
   local bmp, turned
   if self.cache then bmp, turned = self.cache:get(card) end
   if bmp then
-    local sx, sy
+    local x, y
     if turned then
       local pb = card.pb or G.paint_box(card)
-      sx, sy = C.to_screen(cam, pb.x + dx, pb.y + dy)
+      x, y = pb.x + dx, pb.y + dy
     else
       local pr = G.paint_rect(card)
-      sx, sy = C.to_screen(cam, card.x + pr.x + dx, card.y + pr.y + dy)
+      x, y = card.x + pr.x + dx, card.y + pr.y + dy
     end
-    local bx, by = floor(sx - cam.ox + 0.5), floor(sy - cam.oy + 0.5)
-    local i = G.intersect({ x = bx, y = by, w = bmp:getWidth(), h = bmp:getHeight() }, r)
-    if i then
-      if turned and self.bb.alphablitFrom then
-        self.bb:alphablitFrom(bmp, i.x, i.y, i.x - bx, i.y - by, i.w, i.h)
-      else
-        self.bb:blitFrom(bmp, i.x, i.y, i.x - bx, i.y - by, i.w, i.h)
-      end
-      st.blits = st.blits + 1
-    end
+    if M.blit_at(self.bb, bmp, cam, x, y, r, turned) then st.blits = st.blits + 1 end
   else
     outline(self, cam, { x = card.x + dx, y = card.y + dy, w = card.w, h = card.h }, r)
     if not st.seen[card.id] then
@@ -290,12 +297,7 @@ function View:compose(cam, r, st)
     knob(self, cam, sel, dx, dy, r)
   end
   local x, bmp = self.cross, self.cross_bb
-  if x and bmp then
-    local sx, sy = C.to_screen(cam, x.x, x.y)
-    local bx, by = floor(sx - cam.ox + 0.5), floor(sy - cam.oy + 0.5)
-    local i = G.intersect({ x = bx, y = by, w = bmp:getWidth(), h = bmp:getHeight() }, r)
-    if i then self.bb:blitFrom(bmp, i.x, i.y, i.x - bx, i.y - by, i.w, i.h) end
-  end
+  if x and bmp then M.blit_at(self.bb, bmp, cam, x.x, x.y, r) end
   st.strips = st.strips + 1
 end
 

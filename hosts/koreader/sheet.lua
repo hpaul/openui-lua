@@ -16,6 +16,8 @@ writing point, and it applies what the pen means to the session.
       record = page,          -- the document page record (hosts/koreader/doc.lua), or nil
       surface = S,            -- the host's callbacks, below
       log = function(...) end,
+      writing_sign = false,   -- optional: no pen scribble while Claude writes the
+                              -- page (the canvas shows its waiting dots instead)
       place = function(s, root) end, -- optional: sets s.x, s.top, s.width and
                               -- s.fit before each layout (a canvas card: its
                               -- padding depends on the root, its width on the
@@ -29,13 +31,17 @@ itself, so the paper app and the canvas map its refreshes their own way:
   S.save(record)         the record changed: save it (no report)
   S.event(kind, data)    "action" ev       an OpenUI action (session or follow-up)
                          "changed" kind    the user changed the page (save and report)
-                         "wrote"           new free ink was kept (auto-answer)
+                         "wrote" {strokes} new free ink was kept (auto-answer; the
+                                           group's strokes, as kept, for the underline)
                          "gesture" {a, g}  every decided pen gesture
                          "tap" {x =, y =}  a pen tap that hits no item
                          "reading"         the reading sign may need to change
   S.may_press()          false: a press must not go out now
   S.modal()              true while a question covers the sheet (the pen keeps no ink)
   S.relayout(sheet)      optional: the sheet was laid out again (a canvas card may grow)
+  S.turned(sheet)        optional: a tab, slide or fold was turned (turnPage) and the
+                         sheet laid out again; the host draws it (without: the sheet
+                         refreshes its whole area)
 
 Timers: s:after(seconds, fn) runs fn unless the sheet was closed
 (s:close()) before then. Coordinates are the widget's.
@@ -44,6 +50,8 @@ Timers: s:after(seconds, fn) runs fn unless the sheet was closed
 local openui = require("openui")
 local T = require("eink.tokens")
 local hand = require("eink.hand")
+local draw = require("eink.draw")
+local G = require("eink.canvas.geom")
 local layout = require("eink.layout")
 local batcher = require("eink.batcher")
 local paint = require("koreader.paint")
@@ -63,13 +71,6 @@ M.HANDWRITING = "(handwriting)"
 local function now() return time.to_s(time.monotonic()) end
 M.now = now
 
-local function union(a, b)
-  if not a then return b end
-  if not b then return a end
-  local x, y = min(a.x, b.x), min(a.y, b.y)
-  return { x = x, y = y, w = max(a.x + a.w, b.x + b.w) - x, h = max(a.y + a.h, b.y + b.h) - y }
-end
-M.union = union
 
 local Sheet = {}
 Sheet.__index = Sheet
@@ -82,6 +83,7 @@ function M.new(opts)
   self.x, self.top, self.width, self.bottom = opts.x, opts.top, opts.width, opts.bottom
   self.pen = opts.pen
   self.place = opts.place
+  self.writing_sign = opts.writing_sign ~= false
   self.log = opts.log or function() end
   self.program = ""
   self.selected = {}
@@ -131,7 +133,6 @@ end
 --- Lays out the session's tree at the sheet's size.
 function Sheet:build()
   if self.place then self.place(self, self.session:root()) end
-  paint.scale = self.scale
   local env = paint.env(self.x, self.top, self.width)
   env.fit = self.fit
   env.scale = self.space
@@ -156,8 +157,7 @@ function Sheet:build()
       for _, c in ipairs(n.children) do stack[#stack + 1] = c end
     end
   end
-  local page = layout.build(self.session:root(), env)
-  paint.scale = 1
+  local page = paint.with_scale(self.scale, layout.build, self.session:root(), env)
   -- A document page hides its removed components in place: no reflow.
   if cur and #cur.removed > 0 then
     local hidden = doc.hidden(self.session:root(), cur.removed)
@@ -185,9 +185,7 @@ end
 
 --- A text line's height as drawn on this sheet (for eink.pen's ctx).
 function Sheet:lineHeight(role)
-  paint.scale = self.scale
-  local ok, h = pcall(paint.line_height, role)
-  paint.scale = 1
+  local ok, h = pcall(paint.with_scale, self.scale, paint.line_height, role)
   return ok and h or nil
 end
 
@@ -201,6 +199,8 @@ function Sheet:inkGap() return floor(T.space.l * self.space + 0.5) end
 function Sheet:open(record, streaming)
   self.record = record
   if not record then return end
+  -- The pages and folds shown are the record's (turnPage keeps them there).
+  self.selected = type(record.selected) == "table" and record.selected or {}
   self.program, self.pos = record.text, #record.text
   if record.text ~= "" then self.batch:add(self.session:update(record.text, streaming)) end
   -- Field ink by path; a field not there (yet) keeps its ink for later.
@@ -306,7 +306,7 @@ function Sheet:flush()
   self.view = page
   self.counts.batches = self.counts.batches + 1
   local old_pen = self.pen_rect
-  self.pen_rect = (self.writing or self.reading) and self:penRect() or nil
+  self.pen_rect = self:signOn() and self:penRect() or nil
   self.log(string.format("batch %d at %.2fs  +%d ~%d -%d%s", self.counts.batches, t - self.t0,
     #merged.added, #merged.changed, #merged.removed, final and "  final" or ""))
   if self.S.relayout then self.S.relayout(self) end
@@ -315,7 +315,7 @@ function Sheet:flush()
     self:refresh("full", nil)
     return
   end
-  region = union(union(region, old_pen), self.pen_rect)
+  region = G.hull(G.hull(region, old_pen), self.pen_rect)
   if region then self:refresh("ui", region) end
   self:status()
 end
@@ -342,7 +342,7 @@ end
 
 --- Steps the pen scribble on with a fast refresh of its small box only.
 function Sheet:penTick()
-  if not (self.writing or self.reading) then
+  if not self:signOn() then
     self.pen_ticking = false
     return
   end
@@ -380,8 +380,10 @@ end
 
 --- A press: the button reacts at once, as on paper (a hand ring round it
 --- and a tick beside it, with a fast refresh of that spot only), then the
---- press goes to the session. While an answer is on its way, presses only
---- log, so a slow reply is never sent twice (S.may_press).
+--- press goes to the session. A press while Claude still answers waits and
+--- goes out once Claude is free (koreader.asker, koreader.remote ask); a
+--- press is sent once per page within RESEND s (S.may_press) and not taken
+--- while another press waits, so a slow reply is never sent twice.
 function Sheet:press(id)
   if self.S.may_press and self.S.may_press() == false then return end
   for _, item in ipairs(self.view.items) do
@@ -399,15 +401,11 @@ function Sheet:markPressed(item, quiet)
   local st, m = T.style("mark"), T.space.xs
   local key = "pressed/" .. tostring(item.id)
   local ops = {}
-  for _, pts in ipairs(hand.ellipse(item.x + item.w / 2, item.y + item.h / 2, item.w / 2 + m, item.h / 2 + m,
-    st, hand.seed(key))) do
-    ops[#ops + 1] = { op = "stroke", pts = pts, pen = T.pen.medium }
-  end
+  draw.strokes(ops, hand.ellipse(item.x + item.w / 2, item.y + item.h / 2, item.w / 2 + m, item.h / 2 + m,
+    st, hand.seed(key)), T.pen.medium)
   local size = item.h * 0.8
   local tx = item.x + item.w + 2 * m
-  for _, pts in ipairs(hand.tick(tx, item.y + item.h * 0.1, size, st, hand.seed(key .. "/tick"))) do
-    ops[#ops + 1] = { op = "stroke", pts = pts, pen = T.pen.bold }
-  end
+  draw.strokes(ops, hand.tick(tx, item.y + item.h * 0.1, size, st, hand.seed(key .. "/tick")), T.pen.bold)
   self.marks[#self.marks + 1] = { x = item.x, y = item.y, ops = ops }
   if quiet then return end
   local pad = 2 * m + 2 * T.pen.bold
@@ -478,10 +476,22 @@ function Sheet:toggle(target, name, set)
   self:input(s:write(target, v))
 end
 
---- A tab name or carousel arrow: a page the host keeps, not OpenUI state.
+--- A tab name, a carousel arrow or a fold's title (eink.layout "page"): a
+--- page the host keeps, not OpenUI state. It is saved with the document
+--- page (record.selected), so the page shows the same when it opens again.
+--- Pressed-button marks follow their buttons to where they are now.
 function Sheet:turnPage(key, page)
   self.selected[key] = page
+  if self.record then
+    self.record.selected = self.selected
+    self:save(self.record)
+  end
   self.view = self:build()
+  if self.record then self:restoreMarks() end
+  if self.S.turned then
+    self.S.turned(self)
+    return
+  end
   self:refresh("ui", { x = 0, y = self.top - 8, w = self.width + 2 * self.x, h = self.bottom - self.top + 16 })
 end
 
@@ -555,9 +565,10 @@ function Sheet:tap(p)
   return false
 end
 
---- A pen action (adapters/eink/pen.lua). A pen tap that hits no item goes
---- to the host (S.event "tap"), which may have buttons of its own there.
-function Sheet:onPen(action, g)
+--- A pen action (adapters/eink/pen.lua) on the group `strokes`. A pen tap
+--- that hits no item goes to the host (S.event "tap"), which may have
+--- buttons of its own there.
+function Sheet:onPen(action, g, strokes)
   if self.closed then return end
   self:event("gesture", { action = action, g = g })
   if not action then
@@ -592,8 +603,8 @@ function Sheet:onPen(action, g)
     if self.record then self:removeComponent(action.id) end
     return
   end
-  -- New writing on the page (not a dot or a tap): asked about once the pen leaves.
-  if k == "keep" and g and g.kind ~= "tap" and g.kind ~= "hold" then self:event("wrote") end
+  -- New writing on the page (not a dot or a tap): asked about once it is underlined, or the pen leaves (koreader.asker).
+  if k == "keep" and g and g.kind ~= "tap" and g.kind ~= "hold" then self:event("wrote", { strokes = strokes }) end
   -- keep, scrub, erase (hosts/koreader/pen.lua) and the form changes above.
   if k ~= "press" and k ~= "page" and k ~= "follow" then self:event("changed", k) end
 end
@@ -717,18 +728,37 @@ end
 -- Drawing -----------------------------------------------------------------------------------
 
 --- The page, its marks, the pen's ink and the pen scribble.
-function Sheet:paintTo(bb, x, y)
-  paint.scale = self.scale
+local function paint_page(self, bb, x, y)
   paint.draw(bb, x, y, self.view.items, self.bottom)
   paint.draw(bb, x, y, self.marks)
-  paint.scale = 1
+end
+
+function Sheet:paintTo(bb, x, y)
+  paint.with_scale(self.scale, paint_page, self, bb, x, y)
   self.pen:paintTo(bb, x, y)
-  if (self.writing or self.reading) and self.pen_rect and self.pen_step > 0 then
-    local r = self.pen_rect
-    for _, pts in ipairs(hand.scribble(r.x + 8, r.y + 8, r.w - 16, r.h - 16, self.pen_step, T.batch.pen_steps, 21)) do
-      paint.stroke(bb, x, y, pts, T.pen.medium)
-    end
-  end
+  self:paintPen(bb, x, y)
+end
+
+--- Whether the pen scribble is on: Claude writes the page (unless the
+--- sheet has no writing sign), or the reading sign.
+function Sheet:signOn()
+  if self.writing then return self.writing_sign end
+  return self.reading
+end
+
+--- The pen scribble's rect (Claude is writing, or the reading sign) while
+--- it shows, else nil.
+function Sheet:penShown()
+  if self:signOn() and self.pen_rect and self.pen_step > 0 then return self.pen_rect end
+  return nil
+end
+
+--- The pen scribble at offset (x, y), while it shows.
+function Sheet:paintPen(bb, x, y)
+  local r = self:penShown()
+  if not r then return end
+  paint.strokes(bb, x, y, hand.scribble(r.x + 8, r.y + 8, r.w - 16, r.h - 16, self.pen_step, T.batch.pen_steps, 21),
+    T.pen.medium)
 end
 
 return M

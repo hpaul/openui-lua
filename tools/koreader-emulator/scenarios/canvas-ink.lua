@@ -1,6 +1,6 @@
 --[[
 OpenUI canvas, phases P4 and P5 end to end, on a 1264x1680 screen, with a
-private bridge whose Claude is tools/bridge/test/fake-claude.ts answering
+private bridge whose Claude is bridge/test/fake-claude.ts answering
 every ask with canvas-ink-answer.txt (a whole page, streamed in pieces).
 Run it with
 
@@ -26,9 +26,12 @@ strokes (the stylus callback, as the pen's frames come):
      card they cover) with one flashing refresh of the view;
   4. the pen tip held still 1.1 s on A's answer card picks it up (D4); the
      pen then drags it alone, and a pen double tap puts it down;
-  5. the pen writes in the answer card's text box (field ink, as on paper)
-     and taps its Send button: the press is the next turn (an ask with the
-     action), and that answer goes beside the answer card (from = it);
+  5. the pen writes in the answer card's text box (field ink, as on paper),
+     then a word on the card above its form (free ink), and taps its
+     Send button at once: the press is the next turn (an ask with the
+     action), and that answer goes beside the answer card (from = it); the
+     writing the press sent is not asked about again by itself (the double
+     ask, Kobo log 14 Dec: one ask, no HTTP 409 on the status line);
   6. close and open again: cards, places, links and the field ink come back;
   7. D20: the view is moved to empty canvas and E is written near the
      screen's right edge and low on it; its answer starts on the screen
@@ -58,6 +61,8 @@ place would differ). fn steps log the cards (id, kind, box, link). The
 refresh calls to the framebuffer are counted per mode; A2 frames must stay
 inside the view on 16 px rows.
 ]]
+local here = debug.getinfo(1, "S").source:match("^@(.*)/[^/]*$") or "."
+local H = dofile(here .. "/lib/steps.lua")
 local S = require("eink.canvas.scene")
 local C = require("eink.canvas.camera")
 local Device = require("device")
@@ -134,11 +139,7 @@ local function screen_of(app, id, lx, ly)
   return math.floor(sx), math.floor(sy)
 end
 
-local function zigzag(x, y, w, h, n)
-  local c = {}
-  for i = 0, n do c[#c + 1] = { x + w * i / n, (i % 2 == 0) and y or (y + h) } end
-  return c
-end
+local zigzag = H.zigzag
 
 -- A pen held still at p for `s` seconds (one frame per 12 ms), then moved along `to`.
 local function hold_then(p, s, to)
@@ -198,9 +199,7 @@ local function answer(yes)
   end
 end
 
-local steps = {}
-local function at(t, s) s.t = t; steps[#steps + 1] = s end
-local function check(t, label) at(t, { fn = function(app) return (app:check()) end, label = label }) end
+local steps, at, check = H.timeline()
 -- The spinner while an ask waits: its state, and a shot named `name` when it shows.
 local function spin(t, name)
   at(t, { fn = function(app)
@@ -216,13 +215,7 @@ local function spin(t, name)
   end, label = "spinner" })
 end
 
-at(5, { fn = function(app)
-  local b = S.bounds(app.store.scene)
-  local dy = (b.y + b.h) - (app.cam.y + 260)
-  app.viewer:panBy(0, -dy)
-  return string.format("view %d,%d %dx%d; moved the view down by %d", app.vrect.x, app.vrect.y, app.vrect.w,
-    app.vrect.h, dy)
-end })
+at(5, { fn = H.below_fixtures })
 at(7, { fn = count_refreshes })
 at(7.5, { fn = function()
   -- The plugin's Tools menu entries (D19: no "OpenUI paper").
@@ -332,6 +325,26 @@ at(53, { fn = function(app)
   return string.format("field ink strokes on A's answer: %d; form state %s", n, require("openui").json.encode(st))
 end, label = "field ink" })
 at(53.5, { shot = "10-field-ink" })
+-- Every ask from here, as the bridge session sends it (the double ask: one, the press).
+local sent = {}
+at(53.52, { fn = function(app)
+  local r = app.remote
+  local ask = r.ask
+  r.ask = function(self, o)
+    sent[#sent + 1] = string.format("%s%s%s", o.page, o.action and " press" or "", o.auto and " auto" or "")
+    return ask(self, o)
+  end
+  return "counting the asks from here"
+end })
+-- A short word on the answer's text above its form (free ink on the card, well outside
+-- the text box's reach; the card starts near the screen's right edge, D20), the pen then
+-- straight to Send.
+at(53.55, { pen = function(app)
+  local item = field_of(app)
+  if not item then return nil end
+  local x, y = screen_of(app, ids.Aans, 20, item.y - 130)
+  return zigzag(x, y, 70, 30, 4)
+end, step = 8, label = "a word above the form (free ink)" })
 at(54, { pen = function(app)
   local s = app.live:sheetOf(ids.Aans)
   for _, item in ipairs(s and s.view.items or {}) do
@@ -351,6 +364,10 @@ end })
 spin(56.4, "11b-press-spinner-moved")
 at(57, { shot = "11-press-streaming" })
 at(63.5, { fn = scene_line, label = "the press answered beside the answer" })
+at(63.6, { fn = function(app)
+  return string.format("asks since the free word: %d (%s); status line: %s", #sent, table.concat(sent, ", "),
+    app:statusText())
+end, label = "the double ask" })
 at(63.8, { shot = "12-press-answered" })
 check(63.95, "after the spinner, the press answered")
 at(64.1, { fn = report })

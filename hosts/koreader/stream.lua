@@ -1,5 +1,5 @@
 --[[
-Streams a reply from the bridge (tools/bridge/) into KOReader without
+Streams a reply from the bridge (bridge/) into KOReader without
 blocking its UI loop.
 
     local stream = require("koreader.stream")
@@ -19,7 +19,7 @@ piece. `connect_timeout`, `first_chunk_timeout` and `idle_timeout` override
 the defaults below for one request. stream.get{ url =, ... } is the same
 for a GET without a body.
 
-The tablet MCP server (tools/bridge/src/kobo.ts) adds two helpers:
+The tablet MCP server (bridge/src/kobo.ts) adds two helpers:
 
     local l = stream.listen{
       base = "http://192.168.1.171:8787",
@@ -71,12 +71,16 @@ drops its oldest one-try item.
                                             -- of page `id`; both come through
                                             -- listen(). "agent": the agent in the
                                             -- user's session got it (id nil)
-      on_error = function(message) end,     -- it failed; nothing follows
+      on_error = function(message, status) end, -- it failed; nothing follows.
+                                            -- status: the reply's HTTP status
+                                            -- (409: Claude is already answering),
+                                            -- or nil when no reply came
     }
     a:cancel()
 
 ask() posts the page to POST /kobo/ask (the tablet asks by itself once the
-user wrote on the page and the pen left, or a press on an answer page). The bridge
+user underlined their writing, or wrote and the pen left, or a press on an
+answer page). The bridge
 answers "page <id>" or "edit <id>" once Claude starts writing, or "agent"
 when an agent that listens took it, which may take a while
 (ASK_TIMEOUT). Exactly one of on_started and on_error is called, unless
@@ -580,7 +584,7 @@ function Request:poll()
 end
 
 -- ---------------------------------------------------------------------------
--- Listener: the tablet's long poll for pages (tools/bridge/src/kobo.ts)
+-- Listener: the tablet's long poll for pages (bridge/src/kobo.ts)
 -- ---------------------------------------------------------------------------
 
 local Listener = {}
@@ -813,6 +817,7 @@ function M.ask(opts)
         size = size + #text
       end
     end,
+    on_head = function(status) self.status = status end,
     on_done = function()
       local id, how = M.ask_reply(concat(got))
       if how then
@@ -821,7 +826,7 @@ function M.ask(opts)
         self:finish("on_error", "the bridge's reply to the ask is not a page id")
       end
     end,
-    on_error = function(message) self:finish("on_error", message) end,
+    on_error = function(message) self:finish("on_error", message, self.status) end,
   }
   return self
 end

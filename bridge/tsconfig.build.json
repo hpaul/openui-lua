@@ -1,0 +1,11 @@
+{
+  "//": "Builds bridge/src to bridge/dist (npm run build, and prepare on a git install): imports of ./x.ts become ./x.js.",
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "rootDir": "src",
+    "outDir": "dist",
+    "noEmit": false,
+    "rewriteRelativeImportExtensions": true
+  },
+  "include": ["src/**/*.ts"]
+}

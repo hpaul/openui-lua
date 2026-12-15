@@ -7,7 +7,7 @@
 --
 -- Usage: luajit tests/chrome.lua   or   lua tests/chrome.lua
 
-local L = dofile((debug.getinfo(1, "S").source:match("^@(.*)/[^/]*$") or ".") .. "/canvas_lib.lua")
+local L = dofile((debug.getinfo(1, "S").source:match("^@(.*)/[^/]*$") or ".") .. "/lib.lua")
 package.path = L.ROOT .. "/hosts/?.lua;" .. L.ROOT .. "/tests/?.lua;" .. package.path
 require("fake_koreader").install()
 local chrome = require("koreader.chrome")

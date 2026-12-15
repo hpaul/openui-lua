@@ -16,24 +16,11 @@ local D = require("eink.draw")
 local B = require("eink.box")
 
 local str, filled, seed, strokes = D.str, D.filled, D.seed, D.strokes
-local text_line, centred, grey = D.text_line, D.centred, D.grey
+local text_line, text_ops, centred, grey = D.text_line, D.text_ops, D.centred, D.grey
 local ring, ink_dot, number, clamp = D.ring, D.ink_dot, D.number, D.clamp
 local max, min, floor = math.max, math.min, math.floor
 
 local H = {}
-
-local function text_ops(ops, lines, role, bold, color)
-  for _, l in ipairs(lines) do
-    ops[#ops + 1] = { op = "text", text = l.text, x = l.x, y = l.y, role = role, bold = bold, color = color }
-  end
-end
-
---- A field fills its parent, also in a row.
-local function fill(c)
-  local w = c:w()
-  if w[1] == "fit" then return { "grow" } end
-  return w
-end
 
 --- Form: its fields in a column, the buttons last.
 local function form_order(node)
@@ -47,7 +34,7 @@ end
 
 H.Form = {
   declare = function(c, node, key)
-    c:open(node.id, { dir = "col", gap = c.sp.m, w = fill(c), h = c:h() })
+    c:open(node.id, { dir = "col", gap = c.sp.m, w = c:fill_w(), h = c:h() })
     c:within({ "grow" }, nil, c.avail, function()
       for _, i in ipairs(form_order(node)) do c:node(node.children[i], key .. "." .. i) end
     end)
@@ -70,7 +57,7 @@ end
 H.Input = {
   declare = function(c, node)
     local label = input_label(node)
-    c:open(node.id, { dir = "col", w = fill(c), h = c:h() })
+    c:open(node.id, { dir = "col", w = c:fill_w(), h = c:h() })
     if label ~= "" then
       c:text(node.id .. ":label", label, "label", false)
       c:space(c.sp.xs)
@@ -154,7 +141,7 @@ H.Buttons = {
   declare = function(c, node, key)
     local column = node.props.direction == "column"
     return c:children(node.children, key, { name = node.id, always = true, dir = column and "col" or "row",
-      gap = c.sp.s, wrap = not column, row_gap = c.sp.s, w = fill(c), h = c:h(), cw = { "fit" } })
+      gap = c.sp.s, wrap = not column, row_gap = c.sp.s, w = c:fill_w(), h = c:h(), cw = { "fit" } })
   end,
   paint = function(p, node, key) p:children(node.children, key) end,
   intrinsic = function(c, node)
@@ -170,7 +157,7 @@ H.Buttons = {
 H.FormControl = {
   declare = function(c, node, key)
     local label, hint = filled(node.props.label), filled(node.props.hint)
-    c:open(node.id, { dir = "col", w = fill(c), h = c:h() })
+    c:open(node.id, { dir = "col", w = c:fill_w(), h = c:h() })
     if label then
       c:text(node.id .. ":label", label, "label", false)
       c:space(c.sp.xs)
@@ -216,7 +203,7 @@ H.TextArea = {
     local l = c:lh("prose")
     local pad = c.sp.s
     local rows = text_rows(node)
-    c:open(node.id, { dir = "col", pad = pad, w = fill(c), h = { "fit", rows * l + 2 * pad } })
+    c:open(node.id, { dir = "col", pad = pad, w = c:fill_w(), h = { "fit", rows * l + 2 * pad } })
     local value = filled(node.value)
     if value then
       c:text(node.id .. ":v", value, "prose", false)
@@ -297,7 +284,7 @@ local function slider(page, node, x, y, w, key)
 end
 
 H.Slider = {
-  declare = function(c, node, key) return c:measured(node, key, slider, { w = fill(c) }) end,
+  declare = function(c, node, key) return c:measured(node, key, slider, { w = c:fill_w() }) end,
   paint = function(p, node, key) p:measured(node, key, slider) end,
   intrinsic = function() return 760 end,
 }
@@ -313,7 +300,7 @@ H.RadioGroup = {
   declare = function(c, node)
     local l = c:lh("label")
     local _, tx = radio_geom(l, c.sp)
-    c:open(node.id, { dir = "col", gap = c.sp.s, w = fill(c), h = c:h() })
+    c:open(node.id, { dir = "col", gap = c.sp.s, w = c:fill_w(), h = c:h() })
     for _, it in ipairs(node.children) do
       if it.type == "RadioItem" then
         c:open(it.id, { dir = "row", w = { "grow" } })
@@ -373,7 +360,7 @@ H.RadioGroup = {
 H.CheckBoxGroup = {
   declare = function(c, node)
     local s = c:lh("label") * 0.62
-    c:open(node.id, { dir = "col", gap = c.sp.xs, w = fill(c), h = c:h() })
+    c:open(node.id, { dir = "col", gap = c.sp.xs, w = c:fill_w(), h = c:h() })
     for _, it in ipairs(node.children) do
       if it.type == "CheckBoxItem" or it.type == "SwitchItem" then
         c:open(it.id, { dir = "row", w = { "grow" } })
@@ -454,7 +441,7 @@ H.Select = {
   declare = function(c, node)
     local items = select_items(node)
     local pad, xs = c.sp.s, c.sp.xs
-    c:open(node.id, { dir = "col", w = fill(c), h = c:h() })
+    c:open(node.id, { dir = "col", w = c:fill_w(), h = c:h() })
     if #items == 0 then
       c:text(node.id .. ":ph", str(node.props.placeholder) or " ", "label", false)
     else
@@ -544,7 +531,7 @@ local function date_picker(page, node, x, y, w, key)
 end
 
 H.DatePicker = {
-  declare = function(c, node, key) return c:measured(node, key, date_picker, { w = fill(c) }) end,
+  declare = function(c, node, key) return c:measured(node, key, date_picker, { w = c:fill_w() }) end,
   paint = function(p, node, key) p:measured(node, key, date_picker) end,
   intrinsic = function() return 560 end,
 }

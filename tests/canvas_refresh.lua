@@ -8,14 +8,7 @@
 --
 -- Usage: luajit tests/canvas_refresh.lua   or   lua tests/canvas_refresh.lua
 
-local function script_dir()
-  local src = debug.getinfo(1, "S").source
-  local path = src:sub(1, 1) == "@" and src:sub(2) or src
-  return path:match("^(.*)/[^/]*$") or "."
-end
-package.path = script_dir() .. "/?.lua;" .. package.path
-
-local L = require("canvas_lib")
+local L = dofile((debug.getinfo(1, "S").source:match("^@(.*)/[^/]*$") or ".") .. "/lib.lua")
 local R = require("eink.canvas.refresh")
 local C = require("eink.canvas.camera")
 local G = require("eink.canvas.geom")

@@ -8,7 +8,7 @@
 --
 -- Usage: luajit tests/canvas_card.lua   or   lua tests/canvas_card.lua
 
-local L = dofile((debug.getinfo(1, "S").source:match("^@(.*)/[^/]*$") or ".") .. "/canvas_lib.lua")
+local L = dofile((debug.getinfo(1, "S").source:match("^@(.*)/[^/]*$") or ".") .. "/lib.lua")
 package.path = L.ROOT .. "/hosts/?.lua;" .. L.ROOT .. "/tests/?.lua;" .. package.path
 local build = jit and "luajit" or (_VERSION == "Lua 5.5" and "lua" or nil)
 if build then package.cpath = L.ROOT .. "/build/clay/" .. build .. "/?.so;" .. package.cpath end
@@ -25,19 +25,6 @@ package.preload["logger"] = function()
     info = function() end, dbg = function() end,
   }
 end
--- Bitmaps that only remember their size.
-package.preload["ffi/blitbuffer"] = function()
-  local BB = { TYPE_BB8 = 8, COLOR_WHITE = 0xFF, COLOR_BLACK = 0, COLOR_GRAY = 0x80 }
-  function BB.new(w, h, t)
-    return { w = w, h = h, t = t, getWidth = function(s) return s.w end, getHeight = function(s) return s.h end,
-      fill = function() end, paintRect = function() end, free = function(s) s.freed = true end }
-  end
-  return BB
-end
-
--- The paper app's page sizes (the real module needs KOReader's widgets).
-package.preload["koreader.paper_app"] = function() return { SCALE = 1.0, SPACE = 0.85, CHROME = 0.85, STATUS = 0.75 } end
-
 local openui = require("openui")
 local S = require("eink.canvas.scene")
 local G = require("eink.canvas.geom")

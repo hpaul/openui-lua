@@ -6,7 +6,7 @@
 --
 -- Usage: luajit tests/canvas_compose.lua   or   lua tests/canvas_compose.lua
 
-local L = dofile((debug.getinfo(1, "S").source:match("^@(.*)/[^/]*$") or ".") .. "/canvas_lib.lua")
+local L = dofile((debug.getinfo(1, "S").source:match("^@(.*)/[^/]*$") or ".") .. "/lib.lua")
 local X = require("eink.canvas.compose")
 local A = require("eink.canvas.arrange")
 local S = require("eink.canvas.scene")

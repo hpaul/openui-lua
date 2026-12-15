@@ -15,6 +15,8 @@ press on a page turns to the next one.
     UIManager:show(gallery.new{ repo = <folder with hosts/ and examples/>, settings = s })
 ]]
 
+local doc = require("koreader.doc")
+
 local M = {}
 
 M.DIR = "hosts/koreader/gallery" -- under opts.repo
@@ -27,13 +29,7 @@ M.TITLE = "gallery"
 M.SCALE = nil
 M.SPACE = nil
 
-local function read(path)
-  local f = io.open(path, "rb")
-  if not f then return nil end
-  local s = f:read("*a")
-  f:close()
-  return s
-end
+local read = doc.read_file
 
 --- The gallery pages: { { id =, text = }, ... }; a missing file is left out.
 function M.pages(repo)

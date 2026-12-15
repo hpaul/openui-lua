@@ -16,7 +16,7 @@ local hand = require("eink.hand")
 local D = require("eink.draw")
 
 local str, filled, seed, strokes = D.str, D.filled, D.seed, D.strokes
-local text_line, grey, ring = D.text_line, D.grey, D.ring
+local text_line, text_ops, grey, ring = D.text_line, D.text_ops, D.grey, D.ring
 local ink_dot = D.ink_dot
 local max = math.max
 
@@ -27,12 +27,6 @@ local H = {}
 local function settled(p, node, lines)
   if p.env.whole and node.pending and #lines > 0 then lines[#lines] = nil end
   return lines
-end
-
-local function text_ops(ops, lines, role, bold)
-  for _, l in ipairs(lines) do
-    ops[#ops + 1] = { op = "text", text = l.text, x = l.x, y = l.y, role = role, bold = bold }
-  end
 end
 
 local function lines_h(lines, l) return #lines * l end

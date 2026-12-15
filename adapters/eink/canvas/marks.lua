@@ -109,7 +109,7 @@ for _, k in ipairs(M.KINDS) do KIND_SET[k] = true end
 -- Kinds drawn along each line of the target (a run over two lines gets two underlines).
 local PER_LINE = { underline = true, wave = true, strike = true, brush = true }
 
-local function finite(v) return type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge end
+local finite = js.is_finite
 
 local function str(v, max_len)
   if type(v) ~= "string" then return nil end
@@ -219,14 +219,6 @@ end
 
 -- Targets ------------------------------------------------------------------------------------
 
-local function rect_union(a, b)
-  if not a then return b and { x = b.x, y = b.y, w = b.w, h = b.h } or nil end
-  if not b then return a end
-  local x0, y0 = min(a.x, b.x), min(a.y, b.y)
-  local x1, y1 = max(a.x + a.w, b.x + b.w), max(a.y + a.h, b.y + b.h)
-  return { x = x0, y = y0, w = x1 - x0, h = y1 - y0 }
-end
-
 --- The words of the map a target names (in reading order, no repeats), or nil and why.
 function M.words(map, target)
   if type(map) ~= "table" or type(map.words) ~= "table" or #map.words == 0 then
@@ -268,11 +260,6 @@ function M.words(map, target)
   return words
 end
 
-local function round_rect(r)
-  local x0, y0 = floor(r.x), floor(r.y)
-  return { x = x0, y = y0, w = ceil(r.x + r.w) - x0, h = ceil(r.y + r.h) - y0 }
-end
-
 --- A mark for spec (parse_line) on a card whose ink map is `map`: { kind,
 --- target, box, boxes (one per line of the target), side, text }, without
 --- an id; or nil and why.
@@ -284,22 +271,22 @@ function M.resolve(spec, map)
   for _, W in ipairs(words) do
     local b = W.box
     if type(b) == "table" and finite(b.x) and finite(b.y) and finite(b.w) and finite(b.h) then
-      box = rect_union(box, b)
+      box = G.hull(box, b)
       local key = W.line or "?"
       if not by_line[key] then order[#order + 1] = key end
-      by_line[key] = rect_union(by_line[key], b)
+      by_line[key] = G.hull(by_line[key], b)
     end
   end
   if not box then return nil, "the target's handwriting has no size" end
   local boxes = {}
-  for i, key in ipairs(order) do boxes[i] = round_rect(by_line[key]) end
+  for i, key in ipairs(order) do boxes[i] = G.outward(by_line[key]) end
   local side = spec.side
   if spec.kind == "caret" then side = side == "after" and "after" or "before"
   elseif spec.kind == "bracket" then side = side == "right" and "right" or "left"
   else side = nil end
   local t = spec.target
   local mark = { kind = spec.kind, target = type(t) == "table" and table.concat(t, ",") or tostring(t),
-    box = round_rect(box), boxes = boxes, side = side, text = spec.text, by = "claude" }
+    box = G.outward(box), boxes = boxes, side = side, text = spec.text, by = "claude" }
   return mark
 end
 
@@ -661,12 +648,7 @@ local function rect_out(r)
   return { x = floor(r.x + 0.5), y = floor(r.y + 0.5), w = floor(r.w + 0.5), h = floor(r.h + 0.5) }
 end
 
-local function rect_in(v)
-  local x, y, w, h = get(v, "x"), get(v, "y"), get(v, "w"), get(v, "h")
-  if not (finite(x) and finite(y) and finite(w) and finite(h)) or w < 0 or h < 0 then return nil end
-  if abs(x) > G.MAX_COORD or abs(y) > G.MAX_COORD or w > G.MAX_COORD or h > G.MAX_COORD then return nil end
-  return { x = x, y = y, w = w, h = h }
-end
+local function rect_in(v) return G.rect(get(v, "x"), get(v, "y"), get(v, "w"), get(v, "h")) end
 
 --- The marks as the page file keeps them (JSON-ready; plain tables in a js.array).
 function M.encode(list)

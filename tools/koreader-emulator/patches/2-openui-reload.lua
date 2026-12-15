@@ -42,7 +42,7 @@ scenarios.
 
 The repository: OPENUI_REPO (run.sh sets it), else ~/source/openui-lua.
 OPENUI_PLUGIN=<folder> opens the apps from another plugin folder, for
-example an install staged by tools/kobo/install.sh into a scratch folder,
+example an install staged by openui-kobo install into a scratch folder,
 to check the device's layout (repo/ inside the plugin).
 ]]
 

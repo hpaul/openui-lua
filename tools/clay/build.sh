@@ -8,7 +8,9 @@
 #                               build/clay/lua54/openui_clay.so, for a Lua 5.4 whose
 #                               headers (lua.h, lauxlib.h) are in <dir> (Homebrew has
 #                               no Lua 5.4; build one from lua.org, make macosx)
-#   tools/clay/build.sh kobo    build/clay/kobo/openui_clay.so, with the official
+#   tools/clay/build.sh kobo    prebuilt/kobo/openui_clay.so (committed; openui-kobo install
+#                               copies it onto the Kobo) and its sources stamp
+#                               prebuilt/kobo/openui_clay.sources.sha256, with the official
 #                               koxtoolchain "kobo" prebuilt (github.com/koreader/koxtoolchain,
 #                               release 2026.08, kobo.tar.zst, 100,371,791 bytes) in an
 #                               amd64 Debian container (Docker). Fails unless every GLIBC_
@@ -31,6 +33,13 @@ mac() {
   echo "built $out/luajit/openui_clay.so and $out/lua/openui_clay.so"
 }
 
+# The stamp of the Kobo build's sources: one "<sha256>  <path>" line per file, sorted by path. The install
+# (bridge/src/kobo-install.ts claySourcesStamp) computes the same and stops when they differ.
+stamp() {
+  (cd "$repo" && find native/clay third_party/clay third_party/clay_lua_bindings -type f ! -name '._*' ! -name .DS_Store |
+    LC_ALL=C sort | while read -r f; do shasum -a 256 "$f"; done)
+}
+
 kobo() {
   local tc="$repo/.local/koxtoolchain/kobo.tar.zst"
   if [[ ! -f "$tc" ]]; then
@@ -44,6 +53,7 @@ kobo() {
   mkdir -p "$stage/work/src" "$stage/work/inc" "$stage/work/out"
   zstd -d -q -c "$tc" > "$stage/work/kobo.tar"
   cp -R "$repo/native" "$repo/third_party" "$stage/work/src/"
+  local sources; sources=$(stamp)
   cp "$inc"/*.h "$stage/work/inc/"
   cat > "$stage/work/build.sh" <<'EOS'
 set -eu
@@ -62,11 +72,13 @@ EOS
   local c; c=$(docker create --platform linux/amd64 debian:bookworm-slim bash /work/build.sh)
   COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata -cf - -C "$stage" work | docker cp - "$c:/"
   docker start -a "$c"
-  mkdir -p "$out/kobo"
-  docker cp "$c:/work/out/openui_clay.so" "$out/kobo/openui_clay.so"
+  local prebuilt="$repo/prebuilt/kobo"
+  mkdir -p "$prebuilt"
+  docker cp "$c:/work/out/openui_clay.so" "$prebuilt/openui_clay.so"
   docker rm "$c" >/dev/null
+  printf '%s\n' "$sources" > "$prebuilt/openui_clay.sources.sha256"
   rm -rf "$stage"
-  echo "built $out/kobo/openui_clay.so"
+  echo "built $prebuilt/openui_clay.so"
 }
 
 lua54() {

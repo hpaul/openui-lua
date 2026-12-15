@@ -8,12 +8,8 @@
 --
 -- Usage: luajit tests/sheet.lua   or   lua tests/sheet.lua
 
-local function script_dir()
-  local src = debug.getinfo(1, "S").source
-  local path = src:sub(1, 1) == "@" and src:sub(2) or src
-  return path:match("^(.*)/[^/]*$") or "."
-end
-local TESTS = script_dir()
+local L = dofile((debug.getinfo(1, "S").source:match("^@(.*)/[^/]*$") or ".") .. "/lib.lua")
+local TESTS = L.TESTS
 package.path = TESTS .. "/?.lua;" .. TESTS .. "/../adapters/?.lua;" .. TESTS .. "/../hosts/?.lua;" .. package.path
 
 local K = require("fake_koreader").install()
@@ -25,15 +21,8 @@ local sheet = require("koreader.sheet")
 local CHAT = assert(openui.library(harness.read(harness.ROOT .. "/examples/library/openui-chat.json")))
 local CAFE = harness.read(harness.ROOT .. "/tests/fixtures/pages/cafe/1-try.oui")
 
-local pass, fail = 0, 0
-local function ok(name, cond, detail)
-  if cond then
-    pass = pass + 1
-  else
-    fail = fail + 1
-    print("FAIL " .. name .. (detail and (": " .. tostring(detail)) or ""))
-  end
-end
+local T = L.suite("sheet")
+local ok = T.ok
 
 --- A sheet on a fresh record with a recording surface. o: record fields, and
 --- may_press / modal answers.
@@ -322,5 +311,45 @@ do
   ok("closed: its timers do nothing", s.closed == true)
 end
 
-print(string.format("sheet: %d passed, %d failed  (%s)", pass, fail, _VERSION .. (jit and (" / " .. jit.version) or "")))
-if fail > 0 then os.exit(1) end
+-- A fold on a paper page (user, 15 Dec): a finger tap on its title opens it, the
+-- page keeps it, a pressed button below follows, and nothing is reported as a change.
+do
+  local FOLD = 'root = Card([acc, b])\nacc = Accordion([AccordionItem("a", "One", [TextContent("first")]), '
+    .. 'AccordionItem("b", "Two", [TextContent("second"), TextContent("more of the second")])])\n'
+    .. 'b = Buttons([Button("Go", Action([@ToAssistant("go")]))])\n'
+  local s, page, log = make(FOLD)
+  s:open(page, false)
+  local btn = item_of(s, "Button")
+  s:press(btn.id)
+  local y0 = s.marks[1] and s.marks[1].y
+  local fold
+  for _, it in ipairs(s.view.items) do if it.id == "fold:acc:2" then fold = it end end
+  local saved = log.saved
+  local hit = s:tap({ x = fold.x + 5, y = fold.y + fold.h / 2 })
+  ok("paper fold: the tap hits the title", hit == true)
+  ok("paper fold: the second item opens and the page keeps it", page.selected and page.selected.acc == 2
+    and log.saved > saved)
+  ok("paper fold: the button's mark moved with the button", s.marks[1] and s.marks[1].y > y0,
+    tostring(s.marks[1] and s.marks[1].y) .. " vs " .. tostring(y0))
+  ok("paper fold: no change reported, no ink", #events_of(log, "changed") == 0 and #events_of(log, "wrote") == 0)
+  ok("paper fold: the whole page is refreshed", log.refresh[#log.refresh].mode == "ui")
+  -- A new sheet of the same page shows the same fold.
+  local s2 = sheet.new{ library = CHAT, scale = 1.2, space = 0.85, x = 48, top = 191, width = 1168, bottom = 1520,
+    pen = K.pen(), record = page, surface = {} }
+  s2:open(page, false)
+  local open2
+  for _, it in ipairs(s2.view.items) do if it.id == "fold:acc:2" then open2 = it end end
+  ok("paper fold: opened again, the page shows the same fold", open2 and open2.page == 0)
+end
+
+-- The paper keeps its "Claude is writing" pen scribble while a page streams
+-- (the canvas turns it off: writing_sign = false, tests/canvas_app.lua).
+do
+  local s, page = make("")
+  s:open(page, true)
+  s:push('root = Card([t])\n')
+  K.advance(2)
+  ok("paper streaming: the pen scribble shows", s.writing and s:penShown() ~= nil)
+end
+
+T.done()

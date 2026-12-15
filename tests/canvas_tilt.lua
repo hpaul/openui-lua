@@ -9,7 +9,7 @@
 --
 -- Usage: luajit tests/canvas_tilt.lua   or   lua tests/canvas_tilt.lua
 
-local L = dofile((debug.getinfo(1, "S").source:match("^@(.*)/[^/]*$") or ".") .. "/canvas_lib.lua")
+local L = dofile((debug.getinfo(1, "S").source:match("^@(.*)/[^/]*$") or ".") .. "/lib.lua")
 package.path = L.ROOT .. "/hosts/?.lua;" .. package.path
 
 local G = require("eink.canvas.geom")
@@ -145,7 +145,7 @@ do -- box pixel (x, y) samples the upright bitmap where to_local says
   ok("sample map equals to_local at 2000 pixels", bad == 0, bad)
 end
 
--- Fake bitmaps (canvas_lib): whole numbers, 0 is paper ---------------------------------------
+-- Fake bitmaps (tests/lib.lua): whole numbers, 0 is paper ---------------------------------------
 
 local FB = L.fake_bitmaps()
 

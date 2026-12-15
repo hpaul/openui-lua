@@ -13,7 +13,7 @@ The canvas camera: which part of the canvas the screen shows.
   C.clamp(cam, bounds)          -- keep some of `bounds` (canvas rect) in view
   C.look_at(cam, r)             -- centre the view on canvas rect r
   C.refresh_rect(cam, r, grid)  -- canvas rect -> screen rect aligned to `grid`
-                                -- (16 px), clipped to the view; nil when off-screen
+                                -- (default G.GRID), clipped to the view; nil when off-screen
   C.encode(cam), C.decode(t)    -- { x, y, scale } for the canvas index (§1.4)
 
 The camera is { x, y, scale, w, h, ox, oy }. (x, y) is the canvas point at
@@ -141,7 +141,7 @@ function C.refresh_rect(cam, r, grid)
   local s = C.rect_to_screen(cam, r)
   local sv = C.screen_view(cam)
   if not G.intersect(s, sv) then return nil end
-  return G.align(s, grid or 16, G.outward(sv))
+  return G.align(s, grid or G.GRID, G.outward(sv))
 end
 
 function C.encode(cam)

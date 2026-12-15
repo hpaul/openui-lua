@@ -1,6 +1,6 @@
 --[[
 The bridge session of an OpenUI app on KOReader: pages and edits from the
-bridge (tools/bridge/, protocol in tools/bridge/src/kobo.ts), and what the
+bridge (bridge/, protocol in bridge/src/kobo.ts), and what the
 tablet sends back: pen gestures, OpenUI actions, page reports, asks and
 new documents. Network through hosts/koreader/stream.lua (listen, outbox,
 ask), used as they are.
@@ -26,9 +26,10 @@ A, the app's callback table:
       (it comes again whole); `where` (only with `can`): { place =, layout = }
       decoded from X-OpenUI-Place and X-OpenUI-Layout, or nil
   A.deliverOp(op, piece, done)
-      only with `can`: a canvas op (tools/bridge/src/kobo.ts "The canvas"),
-      the same way; op = { id, op = "marks"|"move"|"view", card, kind, text,
-      too_long } collects the body (op.text already holds `piece`)
+      only with `can`: a canvas op (bridge/src/kobo.ts "The canvas"),
+      the same way; op = { id, op = "marks"|"move"|"view"|"clear"|"remove"
+      (any X-OpenUI-Op), card, kind, text, too_long } collects the body
+      (op.text already holds `piece`)
   A.deliverEdit(e, piece, done)
       an edit of page e.target, the same way; e = { id, target, kind, text,
       too_long } collects the patch (e.text already holds `piece`)
@@ -50,7 +51,9 @@ A, the app's callback table:
 What Claude does now, for the status line and the auto-answer:
   r.page     a page streams (its id)
   r.edit     an edit streams (its record)
-  r.asking   an ask is on its way, before Claude's first text
+  r.asking   an ask is on its way, before Claude's first text (or it waits
+             while the bridge's Claude still answers another, Remote:ask)
+  r.queued   a press that waits behind r.asking for Claude to be free (Remote:ask)
   r.waiting  an agent that listens took the ask (AGENT_WAIT at most)
   r.editing  Claude writes an edit of a page (EDIT_WAIT at most)
 ]]
@@ -69,6 +72,10 @@ M.REPORT_MAX_WAIT = 30 -- seconds: while the pen is near, a report waits at most
 M.NEW_DOC_TRIES = 5 -- tries of POST /kobo/new-document
 M.AGENT_WAIT = 300 -- seconds: an ask the agent took shows "Claude is thinking…" at most this long
 M.EDIT_WAIT = 600 -- seconds: Claude writing an edit of a page shows in the status line at most this long
+M.BUSY_STATUS = 409 -- the bridge's reply to an ask while its Claude still answers another (bridge/src/ask.ts)
+M.BUSY_RETRY = 3 -- seconds: such an ask is sent again this long after, once no page or edit of Claude's streams
+M.BUSY_WAIT = 600 -- seconds: an ask waits this long at most for Claude to be free (as EDIT_WAIT), then it fails
+M.BUSY_MESSAGE = "Claude stayed busy with another answer" -- the failure then (no HTTP status on the status line)
 
 M.OP_MAX = 64 * 1024 -- bytes of a canvas op's body (64 marks of at most 2000 bytes fit with room)
 M.HEAD_MAX = 2000    -- bytes of an X-OpenUI-Place or X-OpenUI-Layout value
@@ -125,6 +132,7 @@ function M.new_document(r, o)
   if r then
     r:dropReport()
     r:cancelAsk()
+    r:dropPress()
   end
   local n = o.pages or 0
   local info = {}
@@ -183,8 +191,9 @@ function M.new(opts)
       if gone() then return end
       self.waiting = nil -- the agent (or Claude) answered
       local op = opts.can and A.deliverOp and headers and headers["x-openui-op"]
-      if op == "marks" or op == "move" or op == "view" then
-        -- A canvas op (phase P6): collected like an edit, done by the app.
+      if type(op) == "string" and op ~= "" then
+        -- A canvas op (phase P6): collected like an edit, done by the app
+        -- (which reports an op it does not know, so it never shows as a page).
         self.log("remote op", op, id, "on card", headers["x-openui-card"] or "-", kind or "")
         self.edit, self.op = nil, { id = id, op = op, card = headers["x-openui-card"], kind = kind, text = "" }
         A.deliverOp(self.op, nil, false)
@@ -279,16 +288,33 @@ function Remote:kick()
   if not self.stopped then self.listener:kick() end
 end
 
---- True while Claude answers (an ask on its way) or a page or an edit streams.
+--- True while Claude answers (an ask on its way, or a press waits) or a page or an edit streams.
 function Remote:busy()
-  return self.asking ~= nil or self.page ~= nil or self.editing ~= nil or self.edit ~= nil
+  return self.asking ~= nil or self.queued ~= nil or self.page ~= nil or self.editing ~= nil or self.edit ~= nil
 end
 
---- Drops an ask still on its way (the bridge stops Claude).
+--- Drops an ask still on its way (the bridge stops Claude). A press that
+--- waits behind it (r.queued) stays: a press is the user's own turn.
 function Remote:cancelAsk()
   if self.asking then
-    self.asking.req:cancel()
+    if self.asking.req then self.asking.req:cancel() end
     self.asking = nil
+  end
+end
+
+--- Whether a press waits for Claude to be free (Remote:ask): a second
+--- press is then not taken, so the same turn is never sent twice.
+function Remote:pressWaits()
+  if self.queued ~= nil then return true end
+  local a = self.asking
+  return a ~= nil and a.action == true and a.waits == true
+end
+
+--- Drops a press that waits behind another ask (a new document, its card deleted).
+function Remote:dropPress()
+  if self.queued then
+    self.log("press about page", self.queued.page, "dropped")
+    self.queued = nil
   end
 end
 
@@ -343,8 +369,6 @@ function Remote:reportBody(page, kinds, png)
   local list = {}
   for k in pairs(kinds) do list[#list + 1] = k end
   table.sort(list)
-  local removed = {}
-  for i, r in ipairs(page.removed) do removed[i] = { path = r.path, name = r.name, type = r.type } end
   local info = self.A.info(page)
   local body = {
     page = page.id,
@@ -353,13 +377,20 @@ function Remote:reportBody(page, kinds, png)
     number = info.number,
     count = info.count,
     ink = doc.has_ink(page),
-    removed = openui.js.array(removed),
+    removed = doc.removed_list(page),
     formState = info.state,
     png = png,
   }
   -- The canvas adds the card's box and Claude's marks on it (phase P6).
   if self.A.reportExtra then self.A.reportExtra(page, body) end
   return body
+end
+
+--- Tells the bridge that edit `e` was not applied, and why (a page report
+--- with editError); `kind` is the page's kind.
+function Remote:editRefused(e, kind, why)
+  self:send("/kobo/page", { page = e.target, kind = kind, change = "edit", ink = false,
+    removed = openui.js.array({}), edit = e.id, editError = why }, 3)
 end
 
 --- Reports the page on show (or `page`) to the bridge REPORT_DELAY s after its last change.
@@ -422,10 +453,40 @@ function Remote:dropReport() self.report = nil end
 --- POST /kobo/ask. o = { page = id, action = bool, auto = bool, body = json,
 --- on_started = fn(id, how), on_error = fn(message) }. One ask at a time:
 --- r.asking until Claude's first text (or an error).
+---
+--- The bridge's Claude answers one ask at a time, and its turn may still run
+--- when the tablet thinks it is free (between the reply that names the
+--- answer page and that page's start through the listen, or after the page
+--- while Claude ends its turn). The bridge then replies BUSY_STATUS (409).
+--- That is no error: the ask stays r.asking (the status line says Claude is
+--- thinking, the spinner stays) and the same body is sent again BUSY_RETRY s
+--- later, once no page or edit of Claude's streams (waitAsk), for BUSY_WAIT s
+--- at most; then it fails with BUSY_MESSAGE. cancelAsk() drops it.
+---
+--- A press (o.wait; user, 15 Dec) made while Claude is busy (busy()) is not
+--- refused: it waits the same way and goes out once Claude is free. It is
+--- r.asking, or r.queued behind an ask still on its way (which it never
+--- replaces), until it is sent; a second press is not taken meanwhile
+--- (pressWaits). cancelAsk() leaves a queued press; dropPress() drops it.
 function Remote:ask(o)
-  local a = { page = o.page, action = o.action, auto = o.auto }
+  local a = { page = o.page, action = o.action, auto = o.auto, since = now() }
+  local function send()
+    a.req = self:postAsk(a, o, send)
+  end
+  if o.wait and self:busy() then
+    self.log("press about page", o.page, "waits, Claude is still answering")
+    if self.asking then self.queued = a else self.asking = a end
+    self:waitAsk(a, send, o.on_error)
+    return a
+  end
   self.asking = a
-  a.req = stream.ask{
+  send()
+  return a
+end
+
+--- One POST /kobo/ask of ask `a` (Remote:ask); `send` sends it again.
+function Remote:postAsk(a, o, send)
+  return stream.ask{
     base = self.base,
     body = o.body,
     on_started = function(id, how)
@@ -459,14 +520,49 @@ function Remote:ask(o)
       end
       o.on_started(id, how)
     end,
-    on_error = function(message)
+    on_error = function(message, status)
       if self.stopped or self.asking ~= a then return end
+      if status == M.BUSY_STATUS then
+        if now() - a.since < M.BUSY_WAIT then
+          self.log("ask about page", o.page, "waits, Claude is still answering:", message)
+          self:waitAsk(a, send, o.on_error)
+          return
+        end
+        message = M.BUSY_MESSAGE
+      end
       self.asking = nil
       self.log("ask failed:", message)
       o.on_error(message)
     end,
   }
-  return a
+end
+
+--- Ask `a` waits while Claude still answers (refused with BUSY_STATUS, or
+--- a press made while busy): `send` runs BUSY_RETRY s from now, or later
+--- while a page or an edit of Claude's still streams or another ask is on
+--- its way (a queued press then becomes r.asking); `fail` gets BUSY_MESSAGE
+--- once it waited BUSY_WAIT s. Never once the ask was dropped (cancelAsk,
+--- dropPress) or the session stopped.
+function Remote:waitAsk(a, send, fail)
+  a.waits = true
+  local function again()
+    if self.stopped or (self.asking ~= a and self.queued ~= a) then return end
+    if self.page or self.edit or self.editing or (self.asking ~= nil and self.asking ~= a) then
+      if now() - a.since < M.BUSY_WAIT then
+        UIManager:scheduleIn(M.BUSY_RETRY, again)
+        return
+      end
+      if self.asking == a then self.asking = nil else self.queued = nil end
+      self.log("ask about page", a.page, "failed:", M.BUSY_MESSAGE)
+      if fail then fail(M.BUSY_MESSAGE) end
+      return
+    end
+    if self.queued == a then self.queued, self.asking = nil, a end
+    a.waits = nil
+    self.log("ask about page", a.page, "sent")
+    send()
+  end
+  UIManager:scheduleIn(M.BUSY_RETRY, again)
 end
 
 --- An edit of page `target` arrived whole: Claude no longer writes it.
@@ -486,7 +582,7 @@ function Remote:statusText(o)
     return "remote: connecting to " .. self.base
   elseif self.page or (o.live and self.edit) then
     return "remote: Claude is writing"
-  elseif self.asking or self.waiting then
+  elseif self.asking or self.queued or self.waiting then
     return "remote: Claude is thinking…"
   elseif self.editing or self.edit then
     local target = self.editing and self.editing.page or self.edit.target

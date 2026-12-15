@@ -17,7 +17,10 @@ answers, and the push-down plan when an answer grows.
                                            -- model names none (phase P5)
   P.push_down(scene, id, old_bottom, opts) -- { { id =, dy = }, ... }: the moves that
                                            -- keep cards below a grown card clear
-  P.apply(scene, plan)                     -- carry out a push-down plan
+  P.pull_up(scene, id, old_bottom, opts)   -- the same, dy < 0: the cards below a card
+                                           -- that shrank follow it up (a fold closed)
+  P.apply(scene, plan)                     -- carry out a push-down or pull-up plan:
+                                           -- n moved, their ids, the area they covered
   P.unstack(scene, ids, opts)              -- dx, dy that move cards just put down
                                            -- off the cards they overlap
   P.put_down(scene, ids, dx, dy, opts)     -- a group move (a drop, an agent's
@@ -518,6 +521,63 @@ function P.push_down(scene, id, old_bottom, opts)
   return plan
 end
 
+--- The pull-up plan after card `id` shrank (a fold closed, user 15 Dec), the
+--- mirror of push_down: cards entirely below its old paint-box bottom
+--- `old_bottom` that share columns with it, or with a card that moves up,
+--- move up by the height it lost, nearest first, PUSH_MAX at most; but
+--- never nearer than `gap` to a card above them, in their columns, that
+--- stays (or to the new place of one that moves), so a card never moves
+--- into another. Returns { { id =, dy = }, ... } with dy < 0; nothing is
+--- moved (see P.apply).
+function P.pull_up(scene, id, old_bottom, opts)
+  opts = type(opts) == "table" and opts or {}
+  local shrunk = S.get(scene, id)
+  old_bottom = num(old_bottom)
+  if not shrunk or not old_bottom then return {} end
+  local lost = old_bottom - (shrunk.pb.y + shrunk.pb.h)
+  if not (lost > 0) then return {} end
+  local gap = num(opts.gap) or P.CARD_GAP
+  local function shares(a, b) return a.x < b.x + b.w and b.x < a.x + a.w end
+  local movers = { { box = G.copy(shrunk.pb), lift = lost } }
+  local moved = { [id] = true }
+  local cands = {}
+  for z, c in ipairs(scene.cards) do
+    if c.id ~= id and c.pb.y >= old_bottom then cands[#cands + 1] = { c = c, z = z } end
+  end
+  table.sort(cands, function(p, q)
+    if p.c.pb.y ~= q.c.pb.y then return p.c.pb.y < q.c.pb.y end
+    return p.z < q.z
+  end)
+  local plan = {}
+  for _, e in ipairs(cands) do
+    if #plan >= P.PUSH_MAX then break end
+    local b = e.c.pb
+    local lift = 0
+    for _, m in ipairs(movers) do
+      if m.lift > lift and shares(m.box, b) then lift = m.lift end
+    end
+    if lift > 0 then
+      -- The highest it may go: the gap under every card above it in its columns.
+      local top = b.y - lift
+      local sweep = { x = b.x, y = top - gap, w = b.w, h = b.y - top + gap }
+      for _, o in ipairs(S.query(scene, sweep)) do
+        local ob = o.pb
+        if not moved[o.id] and o ~= e.c and ob.y < b.y and shares(ob, b) then top = max(top, ob.y + ob.h + gap) end
+      end
+      for _, m in ipairs(movers) do
+        if m.box.y < b.y and shares(m.box, b) then top = max(top, m.box.y + m.box.h + gap) end
+      end
+      local dy = top - b.y
+      if dy < 0 then
+        plan[#plan + 1] = { id = e.c.id, dy = dy }
+        moved[e.c.id] = true
+        movers[#movers + 1] = { box = { x = b.x, y = b.y + dy, w = b.w, h = b.h }, lift = -dy }
+      end
+    end
+  end
+  return plan
+end
+
 --- The region for an answer when the model names none (phase P5; P6 lets
 --- the model pick by id): the first region in view on a side in `prefer`
 --- order (default PREFER: beside the writing first) that is at least
@@ -538,14 +598,24 @@ function P.choose(regions, prefer)
   return type(regions[1]) == "table" and regions[1] or nil
 end
 
+--- Carries out a push-down or pull-up plan. Returns how many cards moved,
+--- their ids, and the area their paint boxes covered before and after (nil
+--- when none moved), for one refresh.
 function P.apply(scene, plan)
-  local n = 0
-  if type(plan) ~= "table" then return 0 end
+  local n, ids, area = 0, {}, nil
+  if type(plan) ~= "table" then return 0, ids, nil end
   for _, m in ipairs(plan) do
     local c = type(m) == "table" and S.get(scene, m.id)
-    if c and num(m.dy) and S.move(scene, c.id, c.x, c.y + m.dy) then n = n + 1 end
+    if c and num(m.dy) then
+      local before = G.copy(c.pb)
+      if S.move(scene, c.id, c.x, c.y + m.dy) then
+        n = n + 1
+        ids[n] = c.id
+        area = G.union(G.union(area, before), c.pb)
+      end
+    end
   end
-  return n
+  return n, ids, area
 end
 
 --- Cards `ids` were just put down together (a carried card and its answers,

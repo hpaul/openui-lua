@@ -15,6 +15,10 @@ const ESC = "\x1b";
 const ST = `${ESC}\\`;
 const IMAGE_ID = 4711;
 const CHUNK = 4096;
+/** Deletes the image (kitty graphics, quietly). */
+const DELETE_IMAGE = `${ESC}_Ga=d,d=I,i=${IMAGE_ID},q=2${ST}`;
+/** Back to the start of the line and clear it (a status line rewritten in place). */
+export const CLEAR_LINE = `\r${ESC}[K`;
 
 /** Cell and pane size in pixels, as the terminal reports them (undefined: it did not answer). */
 export interface TermGeometry {
@@ -147,7 +151,7 @@ export class KittyView {
   async resize(): Promise<void> {
     if (this.closed) return;
     this.geo = await measure(300);
-    process.stdout.write(`${ESC}_Ga=d,d=I,i=${IMAGE_ID},q=2${ST}${ESC}[2J`);
+    process.stdout.write(`${DELETE_IMAGE}${ESC}[2J`);
     this.place();
     this.dirty = true;
     this.draw();
@@ -218,6 +222,6 @@ export class KittyView {
   close(): void {
     if (this.closed) return;
     this.closed = true;
-    process.stdout.write(`${ESC}_Ga=d,d=I,i=${IMAGE_ID},q=2${ST}${ESC}[?25h${ESC}[?1049l`);
+    process.stdout.write(`${DELETE_IMAGE}${ESC}[?25h${ESC}[?1049l`);
   }
 }

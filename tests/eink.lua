@@ -7,12 +7,8 @@
 -- digest of the whole layout of every example (tests/eink_digest.lua); both
 -- must be the same under both interpreters.
 
-local function script_dir()
-  local src = debug.getinfo(1, "S").source
-  local path = src:sub(1, 1) == "@" and src:sub(2) or src
-  return path:match("^(.*)/[^/]*$") or "."
-end
-local TESTS = script_dir()
+local L = dofile((debug.getinfo(1, "S").source:match("^@(.*)/[^/]*$") or ".") .. "/lib.lua")
+local TESTS = L.TESTS
 package.path = TESTS .. "/?.lua;" .. TESTS .. "/../adapters/?.lua;" .. package.path
 
 local harness = require("harness")
@@ -22,15 +18,8 @@ local hand = require("eink.hand")
 local layout = require("eink.layout")
 local batcher = require("eink.batcher")
 
-local pass, fail = 0, 0
-local function ok(name, cond, detail)
-  if cond then
-    pass = pass + 1
-  else
-    fail = fail + 1
-    print("FAIL " .. name .. (detail and (": " .. detail) or ""))
-  end
-end
+local S = L.suite("eink")
+local ok = S.ok
 
 local function same(a, b)
   if #a ~= #b then return false end
@@ -460,6 +449,117 @@ do
     if it.tap == "follow" then follow = it end
   end
   ok("a follow-up item carries its text", follow and follow.text == "And in winter?")
+
+  -- Folds (user, 15 Dec): an Accordion opens one item at a time, the first
+  -- by default (the reference AccordionRenderer); a foldable SectionBlock
+  -- opens each section on its own, the first by default (SectionBlockRenderer).
+  -- A closed item shows its title only. The title row of each item is a
+  -- "page" tap that opens or closes it; the host keeps the state in
+  -- env.selected (an Accordion: the open item under its key, 0 for none; a
+  -- section: 1 or 0 under its key and index).
+  local function chat_page(text, sel)
+    local s = openui.session{ library = chat }
+    s:push(text)
+    s:finish()
+    local e = fake_env(120)
+    e.selected = sel
+    return layout.build(s:root(), e)
+  end
+  local function folds(page)
+    local out = {}
+    for _, it in ipairs(page.items) do
+      if it.tap == "page" and tostring(it.id):match("^fold:") then out[#out + 1] = it end
+    end
+    return out
+  end
+  local ACC = 'root = Card([acc])\nacc = Accordion([AccordionItem("a", "One", [TextContent("first body")]), '
+    .. 'AccordionItem("b", "Two", [TextContent("second body")]), AccordionItem("c", "Three", [TextContent("third body")])])'
+  local first = chat_page(ACC)
+  local seen, f = texts(first), folds(first)
+  ok("an Accordion opens its first item by default", seen["first body"] and not seen["second body"] and not seen["third body"])
+  ok("every Accordion item keeps its title", seen["One"] and seen["Two"] and seen["Three"])
+  ok("each item's title row is a fold tap: open item -> 0, closed item i -> i", #f == 3
+    and f[1].key == "acc" and f[1].page == 0 and f[2].key == "acc" and f[2].page == 2 and f[3].page == 3,
+    #f .. " fold taps")
+  local second = chat_page(ACC, { acc = 2 })
+  local s2, f2 = texts(second), folds(second)
+  ok("env.selected opens another item, and only it", s2["second body"] and not s2["first body"] and not s2["third body"])
+  ok("the open item's tap closes it", f2[2] and f2[2].page == 0 and f2[1].page == 1)
+  local none = chat_page(ACC, { acc = 0 })
+  local s0 = texts(none)
+  ok("0: every item closed, titles only", not s0["first body"] and not s0["second body"] and s0["One"] and s0["Three"])
+  ok("a closed Accordion is shorter than an open one", none.bottom < first.bottom,
+    tostring(none.bottom) .. " vs " .. tostring(first.bottom))
+  local fold_ok = true
+  for _, bad in ipairs({ 9, -1, 1.5, "two", 0 / 0 }) do
+    local good, page = pcall(chat_page, ACC, { acc = bad })
+    if not (good and texts(page)["first body"]) then fold_ok = false end
+  end
+  ok("an open item out of range or not a whole number opens the first", fold_ok)
+  -- The title row lies inside its item, above its content.
+  local row, sec_item, body
+  for _, it in ipairs(first.items) do
+    if f[1] and it.id == f[1].id then row = it end
+    for _, op in ipairs(it.ops) do
+      if op.text == "One" then sec_item = it end
+      if op.text == "first body" then body = op end
+    end
+  end
+  ok("the fold tap covers the title row, not the content", row and sec_item and body
+    and row.y >= sec_item.y and row.x <= sec_item.x and row.y + row.h <= body.y + 1)
+  -- The marker says open or closed: a chevron down, or one to the right.
+  local function chevron(page, title)
+    for _, it in ipairs(page.items) do
+      for _, op in ipairs(it.ops) do
+        if op.text == title then
+          local x0, y0, x1, y1 = bounds((function()
+            local p = {}
+            for _, o in ipairs(it.ops) do if o.op == "stroke" then p[#p + 1] = o.pts end end
+            return p
+          end)())
+          return x1 - x0, y1 - y0
+        end
+      end
+    end
+  end
+  local ow, oh = chevron(first, "One")
+  local cw, chh = chevron(first, "Two")
+  ok("an open item's chevron points down (wider than tall), a closed one's right (taller than wide)",
+    ow and cw and ow > oh and chh > cw, string.format("open %s x %s, closed %s x %s", tostring(ow), tostring(oh),
+      tostring(cw), tostring(chh)))
+
+  local SB = 'root = Card([sb])\nsb = SectionBlock([SectionItem("a", "S1", [TextContent("s one")]), '
+    .. 'SectionItem("b", "S2", [TextContent("s two")])])'
+  local sb = chat_page(SB)
+  local sbt, sbf = texts(sb), folds(sb)
+  ok("a SectionBlock opens its first section by default", sbt["s one"] and not sbt["s two"])
+  ok("each section folds on its own key", #sbf == 2 and sbf[1].key == "sb.1" and sbf[1].page == 0
+    and sbf[2].key == "sb.2" and sbf[2].page == 1, #sbf .. " fold taps")
+  local both = texts(chat_page(SB, { ["sb.2"] = 1 }))
+  ok("sections open together", both["s one"] and both["s two"])
+  local shut = texts(chat_page(SB, { ["sb.1"] = 0 }))
+  ok("a section closes by itself", not shut["s one"] and not shut["s two"] and shut["S1"])
+  local flat = chat_page('root = Card([sb])\nsb = SectionBlock([SectionItem("a", "S1", [TextContent("s one")]), '
+    .. 'SectionItem("b", "S2", [TextContent("s two")])], false)')
+  local ft = texts(flat)
+  ok("isFoldable false: every section open, no fold taps", ft["s one"] and ft["s two"] and #folds(flat) == 0)
+
+  -- A ListItem with an action is tappable as a whole row, with or without
+  -- an action label (the reference ListBlock: "When action is provided, the
+  -- item becomes clickable").
+  local lp = chat_page('root = Card([list])\nlist = ListBlock([ListItem("Row", "with an action", null, null, '
+    .. '@ToAssistant("go")), ListItem("Plain", "no action"), ListItem("Labelled", "d", null, "Book", '
+    .. 'Action([@ToAssistant("x")]))])')
+  local rows = {}
+  for _, it in ipairs(lp.items) do
+    for _, op in ipairs(it.ops) do
+      if op.text == "Row" or op.text == "Plain" or op.text == "Labelled" then rows[op.text] = it end
+    end
+  end
+  ok("a ListItem with an action and no label is a press", rows.Row and rows.Row.tap == "press",
+    rows.Row and tostring(rows.Row.tap))
+  ok("a ListItem without an action is not tappable", rows.Plain and rows.Plain.tap == nil)
+  ok("a ListItem with a label stays a press", rows.Labelled and rows.Labelled.tap == "press")
 end
 
 -- The whole layout of every example, against the recorded digest -------------
@@ -480,5 +580,4 @@ do
   ok("old layout (layout_v1) digest as recorded", v1 == want, tostring(v1) .. " vs recorded " .. tostring(want))
 end
 
-print(string.format("eink: %d passed, %d failed  (checksum %.6f, digest %d)", pass, fail, checksum, digest))
-if fail > 0 then os.exit(1) end
+S.done(string.format("checksum %.6f, digest %d", checksum, digest))

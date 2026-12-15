@@ -62,6 +62,9 @@ A page in memory:
       below = { { path =, y = } }, -- parts an edit added: drawn no higher than y
                            -- (under the user's lowest free ink when it came)
       state = nil,         -- the session's state snapshot (openui.js value)
+      selected = nil,      -- { [layout key] = n }: the page each Tabs or Carousel
+                           -- shows and the open item of each fold (eink.layout
+                           -- env.selected; koreader.sheet turnPage), nil for none
       loaded = true, dirty = true }
 
 Components are named by path, not by node id: ids depend on how the text
@@ -80,7 +83,8 @@ Files, in `dir` (KOReader's data dir .. "/openui-doc" on the device):
         "ink": [ "x,y,w x,y,w ...", ... ],
         "fields": [ { "path": "2/1", "x": 48, "y": 930, "ink": [ "x,y,w ...", ... ] } ],
         "removed": [ { "path": "1", "name": "head", "type": "CardHeader" } ],
-        "pressed": [ "3/2" ], "below": [ { "path": "3", "y": 940 } ], "state": { ... } }
+        "pressed": [ "3/2" ], "below": [ { "path": "3", "y": 940 } ], "state": { ... },
+        "selected": { "tabs": 2, "acc": 0 } }
 
 A canvas (hosts/koreader/canvas/, plan §1.4) is the same document with
 layout "canvas": its index is canvas.json (in its own folder, openui-canvas/),
@@ -161,6 +165,7 @@ D.LIMITS = {
   removed = 256,                 -- removed components on one page
   below = 64,                    -- parts placed below the user's ink on one page
   pressed = 64,                  -- pressed buttons remembered on one page
+  selected = 64,                 -- pages and folds shown remembered on one page
   text = 100000,                 -- bytes of one page's OpenUI text (the bridge sends at most 20000 characters)
   id = 64,                       -- bytes of a page id
   path = 128,                    -- bytes of a component path
@@ -181,7 +186,7 @@ D.SAVE_MAX_WAIT = 20   -- s: while the pen is busy a save waits, at most this lo
 local L = D.LIMITS
 local KINDS = { claude = true, blank = true }
 
-local function num(v) return type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge end
+local num = js.is_finite
 
 local function short_string(v, max)
   if type(v) ~= "string" or #v > max then return nil end
@@ -197,6 +202,33 @@ local function field_of(o, k)
   if js.is_object(o) then return js.get(o, k) end
   if type(o) == "table" and getmetatable(o) == nil then return o[k] end
   return nil
+end
+
+--- A page's `selected` (a plain table, or the object read from its file):
+--- whole numbers from 0 under string keys up to LIMITS.name bytes, the
+--- first LIMITS.selected keys in sorted order; nil when none is left.
+local function selected_of(v)
+  local keys = {}
+  if js.is_object(v) then
+    for _, k in ipairs(v.keys) do keys[#keys + 1] = k end
+  elseif type(v) == "table" and getmetatable(v) == nil then
+    for k in pairs(v) do
+      if type(k) == "string" then keys[#keys + 1] = k end
+    end
+  else
+    return nil
+  end
+  table.sort(keys)
+  local out, n = {}, 0
+  for _, k in ipairs(keys) do
+    if n >= L.selected then break end
+    local p = field_of(v, k)
+    if short_string(k, L.name) and num(p) and p >= 0 and p == floor(p) then
+      out[k] = p
+      n = n + 1
+    end
+  end
+  return n > 0 and out or nil
 end
 
 -- ---------------------------------------------------------------------------
@@ -285,6 +317,24 @@ function D.has_ink(page)
     if type(f) == "table" and type(f.strokes) == "table" and #f.strokes > 0 then return true end
   end
   return false
+end
+
+--- After an edit wrote OpenUI on `page`: a blank page the user wrote on is
+--- Claude's page now (its answer page when the edit answers an ask, edit
+--- kind "answer"). True when the page was blank.
+function D.claude_page(page, edit_kind)
+  if page.kind ~= "blank" then return false end
+  page.kind = "claude"
+  page.answer = edit_kind == "answer" or nil
+  return true
+end
+
+--- The parts struck out of `page`, as a page report lists them (POST
+--- /kobo/page `removed`): a JSON array of { path, name, type }.
+function D.removed_list(page)
+  local out = js.array({})
+  for i, r in ipairs(page.removed) do out[i] = { path = r.path, name = r.name, type = r.type } end
+  return out
 end
 
 -- ---------------------------------------------------------------------------
@@ -591,6 +641,7 @@ function D.encode_page(page)
     v = D.VERSION, id = page.id, kind = page.kind, done = page.done == true, text = text,
     ink = ink, fields = fields, removed = removed, pressed = pressed, below = #below > 0 and below or nil,
     state = page.state,
+    selected = selected_of(page.selected),
     -- The canvas (phase P6): Claude's marks on the ink, the tilt a model asked for (the card was
     -- turned by it when placed), and whether writing was answered (it then takes no new writing).
     marks = type(page.marks) == "table" and #page.marks > 0 and marks.encode(page.marks) or nil,
@@ -603,7 +654,7 @@ function D.encode_page(page)
 end
 
 --- The parts of a page file: { id, kind, done, text, ink, fields, removed,
---- pressed, state }, or nil and a message. Bad parts are left out.
+--- pressed, state, selected }, or nil and a message. Bad parts are left out.
 function D.decode_page(text)
   if type(text) ~= "string" then return nil, "no page file" end
   if #text > L.page_bytes then return nil, "the page file is too large" end
@@ -651,6 +702,7 @@ function D.decode_page(text)
   end
   local state = js.get(v, "state")
   if js.is_object(state) then out.state = state end
+  out.selected = selected_of(js.get(v, "selected"))
   local m = js.get(v, "marks")
   if m ~= nil then out.marks = marks.decode(m) end
   local rot = js.get(v, "rot_hint")
@@ -807,7 +859,7 @@ function D.load_page(_, page, dir, fs)
   if p.id ~= nil and p.id ~= page.id then return false, "the page file belongs to another page" end
   page.text, page.done = p.text, p.done or page.kind == "blank"
   page.ink, page.fields, page.removed, page.pressed, page.state = p.ink, p.fields, p.removed, p.pressed, p.state
-  page.below = p.below
+  page.below, page.selected = p.below, p.selected
   page.marks, page.rot_hint, page.answered = p.marks, p.rot_hint, p.answered
   return true
 end
@@ -919,9 +971,40 @@ function D.archive(d, dir, fs, now)
     archives = okc and type(all) == "table" and #all or 0 }
 end
 
+--- File access in memory, the same calls as D.fs(): it keeps the files only
+--- while the app runs (for a folder that cannot be used, and for tests).
+--- list() finds nothing.
+function D.memory_fs()
+  local files = {}
+  return {
+    read = function(path) return files[path] end,
+    write = function(path, data) files[path] = data; return true end,
+    remove = function(path) files[path] = nil; return true end,
+    rename = function(a, b) files[b], files[a] = files[a], nil; return true end,
+    mkdir = function() return true end,
+    list = function() return {} end,
+  }
+end
+
 -- ---------------------------------------------------------------------------
 -- KOReader (host only below this line)
 -- ---------------------------------------------------------------------------
+
+--- The whole file at `path`, or nil when it is missing (no message), or
+--- nil and why when it is larger than `max` bytes (optional).
+function D.read_file(path, max)
+  local f = io.open(path, "rb")
+  if not f then return nil end
+  local size = f:seek("end")
+  if size and max and size > max then
+    f:close()
+    return nil, path .. " is too large"
+  end
+  f:seek("set")
+  local data = f:read("*a")
+  f:close()
+  return data
+end
 
 --- File access with io, os and lfs. `write` goes to a temporary file that
 --- is then renamed over the old one.
@@ -929,19 +1012,7 @@ function D.fs()
   local okl, lfs = pcall(require, "libs/libkoreader-lfs")
   if not okl then okl, lfs = pcall(require, "lfs") end
   local fs = {}
-  function fs.read(path, max)
-    local f = io.open(path, "rb")
-    if not f then return nil end -- missing: no message
-    local size = f:seek("end")
-    if size and max and size > max then
-      f:close()
-      return nil, path .. " is too large"
-    end
-    f:seek("set")
-    local data = f:read("*a")
-    f:close()
-    return data
-  end
+  fs.read = D.read_file
   function fs.write(path, data)
     local tmp = path .. ".tmp"
     local f, err = io.open(tmp, "wb")

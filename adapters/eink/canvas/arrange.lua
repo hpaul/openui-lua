@@ -20,6 +20,7 @@ Pure Lua: no globals, no host calls; bad sizes count as 0, nothing raises.
 ]]
 
 local bleed = require("eink.bleed")
+local js = require("openui.js")
 local S = require("eink.canvas.scene")
 
 local A = {}
@@ -28,9 +29,7 @@ local floor, ceil, max = math.floor, math.ceil, math.max
 
 A.COLS = 3
 
-local function finite(v)
-  return type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge
-end
+local finite = js.is_finite
 
 local function n0(v) return finite(v) and v or 0 end
 

@@ -1,7 +1,7 @@
 -- Checks hosts/koreader/remote.lua, the bridge session, with a fake
 -- koreader.stream (tests/fake_koreader.lua), no KOReader and no network:
 -- pages and edits reach the app in the order of the protocol in
--- tools/bridge/src/kobo.ts (a page or edit starts, its pieces, then whole
+-- bridge/src/kobo.ts (a page or edit starts, its pieces, then whole
 -- or cut; the edit collects its patch, up to doc.LIMITS.text; `have` is
 -- the last page drawn whole; a reset token starts a new document);
 -- nothing reaches a stopped session or a closed app; what goes out
@@ -11,12 +11,8 @@
 --
 -- Usage: luajit tests/remote.lua   or   lua tests/remote.lua
 
-local function script_dir()
-  local src = debug.getinfo(1, "S").source
-  local path = src:sub(1, 1) == "@" and src:sub(2) or src
-  return path:match("^(.*)/[^/]*$") or "."
-end
-local TESTS = script_dir()
+local L = dofile((debug.getinfo(1, "S").source:match("^@(.*)/[^/]*$") or ".") .. "/lib.lua")
+local TESTS = L.TESTS
 package.path = TESTS .. "/?.lua;" .. TESTS .. "/../adapters/?.lua;" .. TESTS .. "/../hosts/?.lua;" .. package.path
 
 local K = require("fake_koreader").install()
@@ -26,15 +22,8 @@ local doc = require("koreader.doc")
 local remote = require("koreader.remote")
 local settings = require("koreader.settings")
 
-local pass, fail = 0, 0
-local function ok(name, cond, detail)
-  if cond then
-    pass = pass + 1
-  else
-    fail = fail + 1
-    print("FAIL " .. name .. (detail and (": " .. tostring(detail)) or ""))
-  end
-end
+local S = L.suite("remote")
+local ok = S.ok
 
 --- A session with an app that records every call as a line.
 local function make(o)
@@ -177,6 +166,15 @@ do
   ok("action: the page it answers, the field ink and the page PNG",
     harness.openui.js.get(body, "page") == "first" and harness.openui.js.get(body, "pagePng") == "PNG"
     and #harness.openui.js.get(body, "ink") == 1)
+
+  r:editRefused({ id = "e7", target = "p3" }, "blank", "no such field")
+  p = K.streams.pushes[4]
+  body = json.decode(p.body)
+  local get = harness.openui.js.get
+  ok("edit refused: POST /kobo/page, 3 tries", p.url == "http://h:1/kobo/page" and p.tries == 3)
+  ok("edit refused: the page, its kind, the edit and why, no ink, nothing removed", get(body, "page") == "p3"
+    and get(body, "kind") == "blank" and get(body, "change") == "edit" and get(body, "ink") == false
+    and get(body, "edit") == "e7" and get(body, "editError") == "no such field" and #get(body, "removed") == 0)
 end
 
 -- Page reports --------------------------------------------------------------------------------------
@@ -255,6 +253,62 @@ do
   ok("cancelAsk: the request is cancelled", r.asking == nil and K.streams.asks[4].cancelled)
   K.streams.asks[4].opts.on_started("x", "page")
   ok("a cancelled ask's answer is ignored", r.editing == nil)
+end
+
+-- A press while Claude still answers (user, 15 Dec): it waits and goes out once Claude is free ----
+do
+  local r, L = make()
+  local failed
+  local n0 = #K.streams.asks
+  L.on_page("w-1", "answer") -- Claude writes a page
+  ok("press waits: Claude is busy", r:busy())
+  r:ask{ page = "w-0", action = true, wait = true, body = "{press}", on_started = function() end,
+    on_error = function(m) failed = m end }
+  ok("press waits: nothing is sent while the page streams", #K.streams.asks == n0)
+  ok("press waits: kept as the ask (the spinner and \"thinking\" stay)", r.asking ~= nil and r.asking.action == true)
+  ok("press waits: a second press is not taken", r:pressWaits() == true)
+  K.advance(remote.BUSY_RETRY * 3)
+  ok("press waits: still nothing while the page streams", #K.streams.asks == n0)
+  L.on_page_done("w-1")
+  K.advance(remote.BUSY_RETRY + 0.5)
+  ok("press waits: sent once Claude is free", #K.streams.asks == n0 + 1 and K.streams.asks[n0 + 1].opts.body == "{press}")
+  ok("press waits: once sent, a press no longer waits", r:pressWaits() == false and r.asking ~= nil)
+  K.streams.asks[n0 + 1].opts.on_started("w-2", "page")
+  ok("press waits: then it is an answer like any", r.asking == nil and failed == nil)
+
+  -- Behind an ask still on its way: the press waits for it, then for its page.
+  r:ask{ page = "w-3", action = false, auto = true, body = "{auto}", on_started = function() end,
+    on_error = function() end }
+  local n1 = #K.streams.asks
+  r:ask{ page = "w-4", action = true, wait = true, body = "{press2}", on_started = function() end,
+    on_error = function(m) failed = m end }
+  ok("behind an ask: the press waits, the ask stays", r.asking and r.asking.page == "w-3" and r:pressWaits())
+  r:cancelAsk() -- the user writes more: the waiting auto ask goes, the press stays
+  ok("behind an ask: cancelAsk drops the auto ask, not the press", r.asking == nil and r:pressWaits() and r:busy())
+  K.advance(remote.BUSY_RETRY + 0.5)
+  ok("behind an ask: sent once nothing else is out", #K.streams.asks == n1 + 1
+    and K.streams.asks[n1 + 1].opts.body == "{press2}" and r.asking and r.asking.page == "w-4")
+  K.streams.asks[n1 + 1].opts.on_started("w-5", "page")
+
+  -- Busy too long: it gives up after BUSY_WAIT s, with BUSY_MESSAGE.
+  L.on_page("w-6", "answer")
+  failed = nil
+  r:ask{ page = "w-7", action = true, wait = true, body = "{late}", on_started = function() end,
+    on_error = function(m) failed = m end }
+  K.advance(remote.BUSY_WAIT + remote.BUSY_RETRY + 1)
+  ok("press waits: gives up after BUSY_WAIT s", failed == remote.BUSY_MESSAGE and r.asking == nil
+    and not r:pressWaits(), tostring(failed))
+  L.on_page_done("w-6")
+  -- A press that waits is dropped with the document (a new document).
+  L.on_page("w-8", "answer")
+  r:ask{ page = "w-9", action = true, wait = true, body = "{x}", on_started = function() end, on_error = function() end }
+  r:dropPress()
+  r:cancelAsk()
+  ok("dropPress and cancelAsk: nothing waits", not r:pressWaits() and r.asking == nil)
+  local n2 = #K.streams.asks
+  L.on_page_done("w-8")
+  K.advance(remote.BUSY_RETRY * 2)
+  ok("a dropped press is never sent", #K.streams.asks == n2)
 end
 
 -- The status line ---------------------------------------------------------------------------------
@@ -339,6 +393,42 @@ do
   env.OPENUI_PEN_TIP_HOLD = "0"
   ok("settings: OPENUI_PEN_TIP_HOLD=0 turns it off for a run", s:penTipHold() == false)
   env.OPENUI_PEN_TIP_HOLD = nil
+  -- Answer when I: underline (the default) or pause.
+  ok("settings: answer when I underline, by default", s:answerWhen() == "underline")
+  s:setAnswerWhen("pause")
+  ok("settings: answer on a pause is stored", s:answerWhen() == "pause" and st.t[settings.KEYS.answer_when] == "pause")
+  s:setAnswerWhen("underline")
+  ok("settings: answer on an underline removes the key", s:answerWhen() == "underline"
+    and st.t[settings.KEYS.answer_when] == nil)
+  st.t[settings.KEYS.answer_when] = "sometimes"
+  ok("settings: a bad stored answer mode is the default", s:answerWhen() == "underline")
+  st.t[settings.KEYS.answer_when] = nil
+  env.OPENUI_ANSWER_WHEN = "pause"
+  ok("settings: OPENUI_ANSWER_WHEN for a run", s:answerWhen() == "pause")
+  env.OPENUI_ANSWER_WHEN = nil
+  -- The canvas when KOReader starts: on by default, once per launch, never in a book.
+  ok("settings: the canvas opens at start, by default", s:canvasOnStart() == true and bad:canvasOnStart() == true)
+  s:setCanvasOnStart(false)
+  ok("settings: canvas on start off is stored", s:canvasOnStart() == false
+    and st.t[settings.KEYS.canvas_on_start] == false)
+  s:setCanvasOnStart(true)
+  ok("settings: canvas on start on removes the key", s:canvasOnStart() == true
+    and st.t[settings.KEYS.canvas_on_start] == nil)
+  env.OPENUI_CANVAS_ON_START = "0"
+  ok("settings: OPENUI_CANVAS_ON_START=0 turns it off for a run", s:canvasOnStart() == false)
+  env.OPENUI_CANVAS_ON_START = nil
+  local launch = {}
+  ok("start: the first file browser of a launch opens the canvas", settings.open_on_start(launch, false, true) == true)
+  ok("start: a later file browser (after a book, a re-init) does not",
+    settings.open_on_start(launch, false, true) == false and settings.open_on_start(launch, false, true) == false)
+  local booted = {}
+  ok("start: KOReader opened a book directly: no canvas", settings.open_on_start(booted, true, true) == false)
+  ok("start: nor in the file browser later in that launch", settings.open_on_start(booted, false, true) == false)
+  local off = {}
+  ok("start: the setting off: no canvas, and none later", settings.open_on_start(off, false, false) == false
+    and settings.open_on_start(off, false, true) == false)
+  ok("start: odd input opens nothing", settings.open_on_start(nil, false, true) == false
+    and settings.open_on_start({}, false, "yes") == false)
   ok("settings: no seed card count by default", s:canvasCards() == nil)
   env.OPENUI_CANVAS_CARDS = "4"
   ok("settings: OPENUI_CANVAS_CARDS", s:canvasCards() == 4)
@@ -379,5 +469,4 @@ do
   ok("new document: no bridge", info ~= nil)
 end
 
-print(string.format("remote: %d passed, %d failed  (%s)", pass, fail, _VERSION .. (jit and (" / " .. jit.version) or "")))
-if fail > 0 then os.exit(1) end
+S.done()

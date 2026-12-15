@@ -48,6 +48,7 @@ bad input is ignored, never raised.
 ]]
 
 local G = require("eink.canvas.geom")
+local js = require("openui.js")
 local C = require("eink.canvas.camera")
 
 local R = {}
@@ -60,7 +61,7 @@ R.T = {
   DRAG_FRAME_MS = 190,  -- A2 608 x 608 measured 179 ms
   PAN_SETTLE = 0.25,    -- s after the motion ends
 }
-R.GRID = 16
+R.GRID = G.GRID
 R.CLEAN_EVERY = 4
 R.FLASH_EVERY = 20
 R.SETTLE_PAN = "partial"
@@ -68,9 +69,7 @@ R.SETTLE_DRAG = "ui"
 
 R.MODE = { pan = "a2", drag = "a2", ink = "fast", stream = "ui", ui = "ui", clean = "flashui", spin = "a2" }
 
-local function finite(v)
-  return type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge
-end
+local finite = js.is_finite
 
 function R.new(opts)
   opts = type(opts) == "table" and opts or {}

@@ -19,6 +19,8 @@ rows (it must never touch the header or the status line).
 
   OPENUI_CANVAS_SETTLE=ui scenario.sh canvas-pan   the same with the ui settle
 ]]
+local here = debug.getinfo(1, "S").source:match("^@(.*)/[^/]*$") or "."
+local H = dofile(here .. "/lib/steps.lua")
 local Device = require("device")
 local Screen = Device.screen
 
@@ -54,7 +56,7 @@ local function report()
   return string.format("framebuffer refreshes: %s; A2 frames %d, closest two %.0f ms apart, %d outside the view, "
     .. "%d not on 16 px rows", table.concat(t, " "), a2.n, a2.gap or -1, a2.outside, a2.unaligned)
 end
-local function check(app) return (app:check()) end
+local check = H.check
 local function remember(app)
   start_view = app.view.bb:copy()
   start_cam = { x = app.cam.x, y = app.cam.y }

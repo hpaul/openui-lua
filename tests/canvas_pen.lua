@@ -17,19 +17,11 @@
 --
 -- Usage: luajit tests/canvas_pen.lua   or   lua tests/canvas_pen.lua
 
-local L = dofile((debug.getinfo(1, "S").source:match("^@(.*)/[^/]*$") or ".") .. "/canvas_lib.lua")
+local L = dofile((debug.getinfo(1, "S").source:match("^@(.*)/[^/]*$") or ".") .. "/lib.lua")
 package.path = L.ROOT .. "/hosts/?.lua;" .. L.ROOT .. "/tests/?.lua;" .. package.path
 
 local K = require("fake_koreader").install()
 local painted = 0
-package.preload["ffi/blitbuffer"] = function()
-  return { TYPE_BB8 = 8, COLOR_WHITE = 0xFF, new = function() return { paintRect = function() end, free = function() end } end }
-end
-package.preload["datastorage"] = function() return { getDataDir = function() return "/tmp" end } end
-package.preload["logger"] = function() return { info = function() end, dbg = function() end, warn = function() end } end
-package.preload["ui/geometry"] = function()
-  return { new = function(_, t) return t end }
-end
 local screen = { DEVICE_ROTATED_UPRIGHT = 0, getTouchRotation = function() return 0 end,
   bb = { paintRect = function() painted = painted + 1 end } }
 package.preload["device"] = function() return { screen = screen, input = nil } end

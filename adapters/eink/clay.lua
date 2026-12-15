@@ -83,7 +83,9 @@ F.CLAY_MAX_WORDS = 65536
 --- word cache is emptied (it also holds words of cards long gone).
 F.RESET_AFTER = 30000
 
-local floor, huge, max = math.floor, math.huge, math.max
+local js = require("openui.js")
+
+local floor, max = math.floor, math.max
 
 local C -- the C module once loaded
 local state = { tried = false, ok = false, why = nil, ready = false }
@@ -91,9 +93,7 @@ local measure_now -- the measure function of the layout running
 local misses = 0 -- new words measured since the last reset
 F.stats = { layouts = 0, failed = 0, measured = 0, resets = 0 }
 
-local function finite(v)
-  return type(v) == "number" and v == v and v ~= huge and v ~= -huge
-end
+local finite = js.is_finite
 
 --- v as a number from lo to hi, or `default` when it is not a finite number.
 local function num(v, lo, hi, default)
@@ -121,12 +121,6 @@ function F.available()
     end
   end
   return state.ok, state.why
-end
-
---- For tests: use this table as the C module (or nil to forget it).
-function F._use(mod)
-  C = mod
-  state = { tried = true, ok = mod ~= nil, why = mod == nil and "no module" or nil, ready = false }
 end
 
 -- The order Clay needs (P0: setMeasureTextFunction before initialize segfaults).

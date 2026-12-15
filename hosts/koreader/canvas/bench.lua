@@ -255,7 +255,7 @@ function B.body(app, o, out)
   -- 4 and 5 use the app's own view and camera; they are put back at the end.
   local vw, cam = app.viewer, app.cam
   local home = { x = cam.x, y = cam.y }
-  local rect = G.align({ x = v.x, y = v.y, w = v.w, h = v.h }, 16, { x = 0, y = 0, w = W, h = H })
+  local rect = G.align({ x = v.x, y = v.y, w = v.w, h = v.h }, G.GRID, { x = 0, y = 0, w = W, h = H })
   local function go_home()
     cam.x, cam.y = home.x, home.y
     app.view:full(cam)

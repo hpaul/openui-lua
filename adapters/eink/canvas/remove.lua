@@ -8,8 +8,14 @@ an eraser stroke on a card means beyond the ink it rubbed out.
   local RM = require("eink.canvas.remove")
   RM.plan(scene, id)              -- { id, answers... }: the card and every card
                                   -- that answers it (from = it, D15), and their
-                                  -- answers in turn; {} when id is not there
-  RM.question(n)                  -- the confirmation text for a card with n answers
+                                  -- answers in turn; {} when id is not there.
+                                  -- `id` may be a list: every card's plan, merged.
+                                  -- Second result: how many of the cards asked
+                                  -- about are there (they come first)
+  RM.question(n, cards)           -- the confirmation text for `cards` cards (default
+                                  -- 1) with n answers that go along
+  RM.claude(scene, ids, wrote)    -- which of ids Claude may delete (its remove_cards):
+                                  -- { asked = { ids }, refused = { { id =, why = } } }
   RM.cross_rect(r, view)          -- the delete mark's tap target: a HIT x HIT screen
                                   -- rect centred on the top-right corner of screen
                                   -- rect r (the selection outline), moved inside
@@ -33,6 +39,11 @@ Deleting a card that answers another keeps the card it answers (the user's
 writing); deleting a card takes its answers along, so no answer is left
 pointing at a card that is gone. Nothing below moves up (no pull-up).
 
+Claude may ask to delete only its own answers (cards with `from`, D15), and
+never one the user wrote on, nor one whose answers the user wrote on (they
+would go too): wrote(card) says whether the user's ink is on a card. The
+user still confirms (the same banner as the delete mark's).
+
 Pure Lua: no globals, no host calls; nothing raises on bad input.
 ]]
 
@@ -47,21 +58,37 @@ local floor, max, min = math.floor, math.max, math.min
 M.T = {
   HIT = 64,    -- the delete mark's tap target (a finger's width on this panel)
   CROSS = 30,  -- the hand-drawn cross inside it
-  ROW = 16,    -- the panel driver's refresh rows (plan §5.3): the target sits on them
+  ROW = G.GRID, -- the panel driver's refresh rows (plan §5.3): the target sits on them
 }
 
 --- The confirmation strings (the hand-drawn banner of koreader.chrome ask, as Clear).
 M.ASK = "Delete this card?"
 M.ASK_ANSWER = "Delete this card and its answer?"
 M.ASK_ANSWERS = "Delete this card and its %d answers?"
+M.ASK_CARDS = "Delete these %d cards?"
 M.DELETE = "Delete"
 M.KEEP = "Keep"
+
+--- Why Claude may not delete a card (RM.claude).
+M.REFUSE = {
+  gone = "no such card on the canvas",
+  writing = "it is not one of Claude's answers (the user's writing, or a page): only the user deletes it",
+  wrote = "the user wrote on it",
+  wrote_answer = "the user wrote on a card that answers it, which would go too",
+}
 
 local finite = G.num
 
 function M.plan(scene, id)
-  if type(scene) ~= "table" or id == nil or not S.get(scene, id) then return {} end
-  local out, seen = { id }, { [id] = true }
+  if type(scene) ~= "table" or id == nil then return {}, 0 end
+  local out, seen = {}, {}
+  for _, k in ipairs(type(id) == "table" and id or { id }) do
+    if not seen[k] and S.get(scene, k) then
+      seen[k] = true
+      out[#out + 1] = k
+    end
+  end
+  local asked = #out
   local i = 1
   while i <= #out do
     for _, a in ipairs(S.linked(scene, out[i])) do
@@ -72,14 +99,41 @@ function M.plan(scene, id)
     end
     i = i + 1
   end
-  return out
+  return out, asked
 end
 
-function M.question(n)
-  n = finite(n) and floor(n) or 0
+function M.question(n, cards)
+  n = finite(n) and max(0, floor(n)) or 0
+  cards = finite(cards) and floor(cards) or 1
+  if cards > 1 then return string.format(M.ASK_CARDS, cards + n) end
   if n <= 0 then return M.ASK end
   if n == 1 then return M.ASK_ANSWER end
   return string.format(M.ASK_ANSWERS, n)
+end
+
+function M.claude(scene, ids, wrote)
+  local asked, refused, seen = {}, {}, {}
+  wrote = type(wrote) == "function" and wrote or function() return false end
+  for _, id in ipairs(type(ids) == "table" and ids or {}) do
+    if type(id) == "string" and not seen[id] then
+      seen[id] = true
+      local c = type(scene) == "table" and S.get(scene, id)
+      local why
+      if not c then
+        why = M.REFUSE.gone
+      elseif c.from == nil then
+        why = M.REFUSE.writing
+      elseif wrote(c) then
+        why = M.REFUSE.wrote
+      else
+        for i, k in ipairs(M.plan(scene, id)) do
+          if i > 1 and wrote(S.get(scene, k)) then why = M.REFUSE.wrote_answer end
+        end
+      end
+      if why then refused[#refused + 1] = { id = id, why = why } else asked[#asked + 1] = id end
+    end
+  end
+  return { asked = asked, refused = refused }
 end
 
 function M.cross_rect(r, view)

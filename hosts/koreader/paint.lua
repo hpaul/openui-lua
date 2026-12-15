@@ -10,7 +10,7 @@ headings: the `hand` of tokens T.hands; Playpen Sans for labels and data;
 both SIL OFL 1.1),
 served to KOReader as
 fonts/openui/ (tools/koreader-emulator/run.sh links them in the emulator,
-tools/kobo/install.sh copies them to the device). Text goes through
+openui-kobo install copies them to the device). Text goes through
 TextWidget, which shapes with HarfBuzz, so the fonts' contextual alternates
 (several shapes per letter) are used. If a font is missing, the role falls
 back to a font KOReader bundles.
@@ -58,8 +58,23 @@ P.PAPER = Blitbuffer.COLOR_WHITE
 P.GREY = Blitbuffer.COLOR_GRAY
 
 -- Scales every type size, for example 0.72 for a compact answer. Pair it
--- with the same kind of `scale` in the layout env.
+-- with the same kind of `scale` in the layout env. Set it with
+-- P.with_scale, which puts it back.
 P.scale = 1
+
+local function finish(old, ok, ...)
+  P.scale = old
+  if not ok then error((...), 0) end
+  return ...
+end
+
+--- Runs fn(...) with P.scale set to `scale`, then puts the scale back as it
+--- was, also when fn raises (the error goes on). Returns what fn returns.
+function P.with_scale(scale, fn, ...)
+  local old = P.scale
+  P.scale = scale
+  return finish(old, pcall(fn, ...))
+end
 
 local faces = {}
 
@@ -181,6 +196,12 @@ function P.stroke(bb, ox, oy, pts, pen, color, taper, dash, phase0)
     end
     run = run + seg
   end
+end
+
+--- Every polyline of a hand shape (eink.hand), drawn with a nib of `pen`
+--- pixels (as the adapter's draw.strokes makes them ops).
+function P.strokes(bb, ox, oy, polylines, pen)
+  for _, pts in ipairs(polylines) do P.stroke(bb, ox, oy, pts, pen) end
 end
 
 --- Fills a closed polygon (flat point list) with ink, scanline by scanline.

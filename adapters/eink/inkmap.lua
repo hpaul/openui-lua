@@ -60,6 +60,7 @@ non-finite numbers, not a table) gives empty groups, never an error.
 ]]
 
 local T = require("eink.tokens")
+local js = require("openui.js")
 
 local M = {}
 
@@ -88,9 +89,7 @@ M.LIMITS = {
   points = 6000,       -- points of one stroke looked at
 }
 
-local function finite(v)
-  return type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge
-end
+local finite = js.is_finite
 
 -- The box of one stroke, or nil when it has no usable point.
 local function box(s)

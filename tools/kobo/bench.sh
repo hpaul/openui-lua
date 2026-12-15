@@ -10,7 +10,7 @@
 #   KOBO_SSH_PORT (default 2222), KOBO_SSH_KEY (default ~/.ssh/kobo_ed25519),
 #   BENCH_TIMEOUT seconds to wait for the end (default 600)
 #
-# Before: install the plugin (tools/kobo/install.sh --ssh HOST) and open
+# Before: install the plugin (node bridge/src/cli.ts install --ssh HOST) and open
 # Tools > OpenUI canvas on the Kobo. The canvas app looks once a second for
 # openui-bench/request in KOReader's folder; this script writes it, then
 # reads openui-bench/result.txt until its END line. The screen is the
@@ -25,10 +25,8 @@ host=${1:?usage: tools/kobo/bench.sh HOST [request]}
 request=${2:-}
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 dir=/mnt/onboard/.adds/koreader/openui-bench
-kobo() {
-  ssh -i "${KOBO_SSH_KEY:-$HOME/.ssh/kobo_ed25519}" -p "${KOBO_SSH_PORT:-2222}" \
-    -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 "root@$host" "$@"
-}
+. "$repo/tools/kobo/ssh.sh"
+kobo() { kobo_ssh "$host" "$@"; }
 
 kobo "mkdir -p $dir && rm -f $dir/result.txt && printf '%s\n' '$request' > $dir/request.tmp && mv $dir/request.tmp $dir/request"
 echo "Requested; waiting for OpenUI canvas to start the benchmark (it must be open on the Kobo)."

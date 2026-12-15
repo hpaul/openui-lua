@@ -94,6 +94,7 @@ src or phase) are ignored, never raised.
 ]]
 
 local pen = require("eink.pen")
+local js = require("openui.js")
 
 local Gs = {}
 
@@ -112,15 +113,13 @@ Gs.T = {
   DOT_TIME = TH.dot.time,         -- s: no pen-tip lift this soon after writing
   TAP_TIME = TH.hold.time,        -- s: a tap is shorter than this
   DESELECT_SLOP = TH.tap.move * MM, -- px: a pen tap on empty canvas moves less
-  PALM_WINDOW = 1.0,              -- s: koreader.pen PALM_WINDOW
-  TAP_DELAY = 0.25,               -- s: koreader.pen TAP_DELAY, a finger tap waits
+  PALM_WINDOW = TH.palm.window,   -- s: koreader.pen PALM_WINDOW
+  TAP_DELAY = TH.palm.tap_delay,  -- s: koreader.pen TAP_DELAY, a finger tap waits
   DOUBLE_TAP_TIME = 0.4,          -- s: from the first tap's lift to the second's touch
   DOUBLE_TAP_DIST = 40,           -- px: the second tap lands this near the first
 }
 
-local function finite(v)
-  return type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge
-end
+local finite = js.is_finite
 
 function Gs.new(opts)
   opts = type(opts) == "table" and opts or {}

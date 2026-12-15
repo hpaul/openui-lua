@@ -36,6 +36,8 @@ Claude answers in cards beside the writing.
     any card it would cover) and the whole view gets one refresh in the
     settle mode ("full": a flash); while a card is carried the pen tip
     writes nothing;
+  - tilted cards (P9) take no writing and no erasing of ink, but the eraser
+    still takes Claude's marks it passes over (user, 14 Dec);
   - delete (D18): the carried card shows a hand-drawn cross at its top-right
     corner (a tilted card's turned corner); a tap on it asks "Delete this
     card?" in a hand-drawn banner across the top of the view, like Clear's
@@ -51,13 +53,21 @@ Claude answers in cards beside the writing.
     the bridge (POST /kobo/new-document, as the paper's New document:
     koreader.remote new_document) and starts an empty canvas, with one
     flashing refresh; when the archive fails the canvas stays as it is;
+  - Claude's requests (user, 14 Dec; koreader.canvas.tools request):
+    Claude may ask to clear the canvas or to delete its own answer cards;
+    the same banner asks (askClear, askDelete) and only the user's tap does
+    it; the banner goes by itself (nothing changes) after the request's
+    wait;
   - writing (P5): the pen writes on the card it lands on, as on a paper
     page (marks on components act, other ink stays: koreader.canvas.live);
     on empty canvas the writing becomes an ink card of its own, or joins
-    the unanswered ink card it is near (eink.canvas.inkcard);
-  - answers (P5, koreader.canvas.answers): once the pen has been away a
-    moment, a card with new writing is asked about (auto-answer, the
-    setting), with a PNG of the card; Claude's answer page becomes a card
+    the ink card it is near (eink.canvas.inkcard takes: an unanswered one,
+    with Answer when I: underline an answered one too);
+  - answers (P5, koreader.canvas.answers): once the user underlines their
+    new writing (or, with Answer when I: pause, once the pen has been away a
+    moment), a card with new writing is asked about (auto-answer, the
+    setting), with a PNG of the card; underlined again, writing that already
+    has an answer card has that card rewritten in place (rethink); Claude's answer page becomes a card
     in the free region beside the writing, linked to it, drawn as it
     streams; an edit of a card is drawn in the card, under the writing; a
     card that grew pushes the cards below it down (D5). A press on Claude's
@@ -84,6 +94,7 @@ local kpen = require("koreader.pen")
 local doc = require("koreader.doc")
 local chrome = require("koreader.chrome")
 local sheet = require("koreader.sheet")
+local asker = require("koreader.asker")
 local card = require("koreader.canvas.card")
 local cache = require("koreader.canvas.cache")
 local render = require("koreader.canvas.render")
@@ -120,14 +131,13 @@ M.TITLE = "OpenUI canvas"
 -- The header is smaller than the paper app's (0.85), so the canvas keeps
 -- more of the screen; the status line has the paper app's size (0.75).
 M.CHROME = 0.65
-M.STATUS = require("koreader.paper_app").STATUS
+M.STATUS = T.page.status
 M.LIBRARY = "examples/library/openui-chat.json"
-M.GRID = 16      -- px: the driver's refresh alignment (plan §5.3)
+M.GRID = G.GRID  -- px: the driver's refresh alignment (plan §5.3)
 M.BENCH_POLL = 1.0
 M.BENCH_DIR = "openui-bench"
 M.HIT_TOL = 8       -- px round a card that still hits it (finger, pen-down target)
 M.INK_PAD = IC.T.PAD -- px of paper round an ink card's ink (plan §6.1)
-M.RESEND = 30       -- s: a press on an agent's card waits this long before it goes again
 M.ERASE_POINTS = 400 -- eraser points kept per stroke for the delete question (RM.touches)
 M.CROSS_RING = 8     -- px from the delete mark's cross to the hand-drawn ring round it
 
@@ -143,30 +153,9 @@ local now = sheet.now
 local function log(...) logger.info("openui canvas:", ...) end
 local function warn(...) logger.warn("openui canvas:", ...) end
 
-local function read(path)
-  local f = io.open(path, "rb")
-  if not f then return nil end
-  local s = f:read("*a")
-  f:close()
-  return s
-end
-
-local function inside(p, r) return p.x >= r.x and p.x < r.x + r.w and p.y >= r.y and p.y < r.y + r.h end
+local read = doc.read_file
 
 local function geom(r) return Geom:new{ x = floor(r.x), y = floor(r.y), w = ceil(r.w), h = ceil(r.h) } end
-
---- A file access that keeps nothing (when the canvas folder cannot be used).
-local function memory_fs()
-  local files = {}
-  return {
-    read = function(path) return files[path] end,
-    write = function(path, data) files[path] = data; return true end,
-    remove = function(path) files[path] = nil; return true end,
-    rename = function(a, b) files[b], files[a] = files[a], nil; return true end,
-    mkdir = function() return true end,
-    list = function() return {} end,
-  }
-end
 
 local App = InputContainer:extend{ covers_fullscreen = true }
 
@@ -188,19 +177,18 @@ function App:init()
   self.target = nil -- "chrome", "canvas", or a card id
   self.answer_of = {} -- answer page id -> the card it answers
   self.spins = {} -- ask key -> the spinner shown while that ask waits (spinStart)
+  self.dots = {} -- card id -> the waiting dots shown while that card streams (dotsAt)
   self.pen = kpen.new{
     widget = self,
     items = function() local s = self:targetSheet(); return s and s.view.items or {} end,
     boxes = function() local s = self:targetSheet(); return s and s.view.boxes or {} end,
     node = function(id) local s = self:targetSheet(); return s and s.session:node(id) end,
-    on_action = function(action, g) self:onPen(action, g) end,
+    on_action = function(action, g, strokes) self:onPen(action, g, strokes) end,
     keep = function(g) return self:keepInk(g) end,
     line_height = function(role)
       local s = self:targetSheet()
       if s then return s:lineHeight(role) end
-      paint.scale = card.SCALE
-      local ok, h = pcall(paint.line_height, role)
-      paint.scale = 1
+      local ok, h = pcall(paint.with_scale, card.SCALE, paint.line_height, role)
       return ok and h or nil
     end,
     origin = function() return self:penOrigin() end,
@@ -238,8 +226,7 @@ end
 
 --- Where the paper app draws a page: its sheet's left, top and width.
 local function paper_origin(W, H)
-  local pa = require("koreader.paper_app")
-  local c = chrome.new{ scale = pa.CHROME, status_scale = pa.STATUS }
+  local c = chrome.new{ scale = T.page.chrome, status_scale = T.page.status }
   local f = c:layout(W, H)
   return { x = f.M, y = f.top, width = f.width }
 end
@@ -293,7 +280,7 @@ function App:openCanvas()
   local ok, st = pcall(store.open, opts)
   if not ok then
     warn("the canvas cannot be opened, it is kept in memory only:", st)
-    opts.fs = memory_fs()
+    opts.fs = doc.memory_fs()
     st = store.open(opts)
   end
   self.store = st
@@ -357,7 +344,7 @@ function App:showCanvas()
       tap = function(id, x, y) self:fingerTapCard(id, x, y) end,
       cancel_ink = function() self.pen:takeStroke() end,
       lifted = function() self:dirtyStatus() end,
-      delete = function(id) self:askDelete(id, "mark") end,
+      delete = function(id) self:askDelete({ id }, "mark") end,
       dropped = function(ids, dx, dy)
         if dx ~= 0 or dy ~= 0 then self:cardsMoved(ids) end
         self:dirtyStatus()
@@ -447,7 +434,7 @@ end
 
 --- The card under screen point x, y (a little tolerance), or nil.
 function App:cardAt(x, y)
-  if not self.cam or not inside({ x = x, y = y }, self.vrect) then return nil end
+  if not self.cam or not G.contains(self.vrect, x, y) then return nil end
   local cx, cy = C.to_canvas(self.cam, x, y)
   local c = S.hit(self.store.scene, cx, cy, M.HIT_TOL / self.cam.scale)
   return c and c.id or nil
@@ -480,7 +467,7 @@ function App:penTarget(x, y, mode)
   self.held_mode = mode
   if self.chrome.question then return "held" end
   local t
-  if not inside({ x = x, y = y }, self.vrect) then
+  if not G.contains(self.vrect, x, y) then
     t = "chrome"
   else
     t = self:cardAt(x, y) or "canvas"
@@ -523,6 +510,7 @@ function App:onTip(phase, x, y, mode)
     return
   end
   if mode == "erase" then self:eraserFrame(phase, x, y) end
+  if mode == "held" and self.held_mode == "erase" then self:eraseMarksTilted(x, y) end
   -- A held contact (penTarget) is still what it is for the gesture machine.
   local kind = mode == "held" and self.held_mode or mode
   local src = kind == "erase" and "eraser" or (kind == "select" and "button" or "tip")
@@ -530,6 +518,16 @@ function App:onTip(phase, x, y, mode)
   if src == "tip" and phase == "up" and mode == "ink" then self.last_ink_t = t end
   if phase ~= "down" and phase ~= "move" and phase ~= "up" then return end
   self.viewer:input({ src = src, phase = phase, x = x, y = y, t = t })
+end
+
+--- The eraser on a tilted card: held (penTarget: no ink is rubbed out
+--- there), but Claude's marks under screen point x, y still go (D18; user,
+--- 14 Dec), found in the card's own upright frame.
+function App:eraseMarksTilted(x, y)
+  local t = self.target
+  local c = t ~= nil and t ~= "canvas" and t ~= "chrome" and S.get(self.store.scene, t)
+  if not c or not Tl.locked(c) or not self.tools or (self.viewer and self.viewer:carrying()) then return end
+  self.tools:eraseAt(t, G.to_local(c, C.to_canvas(self.cam, x, y)))
 end
 
 --- The eraser's path over a card (screen points), and at its lift whether
@@ -571,25 +569,24 @@ function App:eraserFrame(phase, x, y)
   if self.tools and self.tools:tookMarks() then return end
   local touched = RM.touches(pts, s.view.items or {}, M.HIT_TOL / self.cam.scale)
   if RM.erase{ content = c.page.text ~= "", erased = took, touched = touched } == "ask" then
-    self:askDelete(e.id, "eraser")
+    self:askDelete({ e.id }, "eraser")
   end
 end
 
---- What the pen means (koreader.pen on_action), for the target it wrote on.
-function App:onPen(action, g)
+--- What the pen means (koreader.pen on_action, on the group `strokes`), for the target it wrote on.
+function App:onPen(action, g, strokes)
   if self.closed then return end
   local t = self.target
   if t == "chrome" then
     if g and (g.kind == "tap" or g.kind == "hold") and g.x then
       local ox, oy = self:penOrigin()
-      local hit = self.chrome:hit({ x = g.x + ox, y = g.y + oy })
-      if hit == "close" then self:close() elseif hit == "clear" then self:askClear() end
+      self:onChromeHit(self.chrome:hit({ x = g.x + ox, y = g.y + oy }))
     end
     return
   end
   if t == "canvas" or t == nil then return end
   local s = self.live:sheetOf(t)
-  if s then s:onPen(action, g) end
+  if s then s:onPen(action, g, strokes) end
 end
 
 --- Whether ink that means nothing stays: on a card always (as on paper);
@@ -606,19 +603,22 @@ function App:keepInk(g)
 end
 
 --- Writing on empty canvas (the pen's sink, strokes in canvas units): it
---- joins the unanswered ink card it is near, else it starts an ink card. A
---- tilted ink card takes none (its ink is in turned card coordinates, and
---- it takes no writing: plan §19, set it upright to write).
+--- joins the ink card it is near (eink.canvas.inkcard takes: an unanswered
+--- one, or with "Answer when I: underline" an answered one too, so writing
+--- on under an answer and underlining it again rethinks that answer), else
+--- it starts an ink card. A tilted ink card takes none (its ink is in turned
+--- card coordinates, and it takes no writing: plan §19, set it upright to
+--- write).
 function App:inkOnCanvas(strokes, g)
   local scene = self.store.scene
   local box = IC.bounds(strokes)
   if not box then return end
   local cands = {}
   local far = IC.T.REACH * 4
+  local answered = self.settings:answerWhen() == "underline"
   for _, c in ipairs(S.query(scene, G.inflate(box, far, far, far, far))) do
     local p = c.page
-    if p and p.kind == "blank" and p.text == "" and not p.answered and not G.tilted(c)
-      and #S.linked(scene, c.id) == 0 then
+    if p and IC.takes(p, { tilted = G.tilted(c), linked = #S.linked(scene, c.id), answered = answered }) then
       local ink = p.ink or {}
       local s = self.live:sheetOf(c.id)
       if s then ink = s.pen:freeInk() end
@@ -654,7 +654,7 @@ function App:inkOnCanvas(strokes, g)
     self.live:get(c.id)
   end
   self:cardChanged(c.id, "keep")
-  self:wrote(c.id)
+  self:wrote(c.id, { strokes = strokes })
 end
 
 --- An ink card's ink starts INK_PAD inside it, and the card is as wide as
@@ -692,7 +692,7 @@ function App:cardChanged(id, kind)
       -- The last ink of writing that has an answer: it comes back, and the
       -- user is asked (the answer would go too).
       self:restoreInk(id)
-      self:askDelete(id, "eraser")
+      self:askDelete({ id }, "eraser")
       return
     end
     log("ink card", id, "is empty: removed")
@@ -727,35 +727,42 @@ function App:crossBitmap()
   local n, sz = RM.T.HIT, RM.T.CROSS
   local bb = Blitbuffer.new(n, n, Screen.bb:getType())
   bb:fill(Blitbuffer.COLOR_WHITE)
-  local scale = paint.scale
-  paint.scale = 1
-  local ok, err = pcall(function()
+  local ok, err = pcall(paint.with_scale, 1, function()
     local st, r = T.style("mark"), sz / 2 + M.CROSS_RING
-    for _, pts in ipairs(hand.ellipse(n / 2, n / 2, r, r, st, 61)) do paint.stroke(bb, 0, 0, pts, T.pen.medium) end
+    paint.strokes(bb, 0, 0, hand.ellipse(n / 2, n / 2, r, r, st, 61), T.pen.medium)
     local o = (n - sz) / 2
-    for _, pts in ipairs(hand.cross(o, o, sz, st, 62)) do paint.stroke(bb, 0, 0, pts, T.pen.bold) end
+    paint.strokes(bb, 0, 0, hand.cross(o, o, sz, st, 62), T.pen.bold)
   end)
-  paint.scale = scale
   if not ok then warn("the delete mark could not be drawn:", err) end
   return bb
 end
 
---- Asks whether to delete card id (and the cards that answer it), in the
---- banner (askBanner, as Clear; user, 14 Dec): Delete / Keep. `why`: "mark"
---- (the cross) or "eraser". The pen keeps running: its taps reach the
---- banner like the finger's (onTip, onGesture).
-function App:askDelete(id, why)
-  if self.closed or self.chrome.question then return end
-  local ids = RM.plan(self.store.scene, id)
-  if #ids == 0 then return end
-  log("delete asked:", id, "by", why, #ids > 1 and ("with " .. table.concat(ids, ",", 2)) or "")
-  self:askBanner({ text = RM.question(#ids - 1), yes = RM.DELETE, no = RM.KEEP }, function(yes)
-    if yes then
-      self:deleteCards(RM.plan(self.store.scene, id), why)
-    else
-      log("delete kept:", id)
-    end
-  end)
+--- Asks whether to delete cards ids (the delete mark and the eraser: one;
+--- Claude's remove_cards: its answers) and the cards that answer them
+--- (RM.plan), in the banner (askBanner, as Clear; user, 14 Dec): Delete /
+--- Keep. `why`: "mark" (the cross), "eraser" or "claude". The pen keeps
+--- running: its taps reach the banner like the finger's (onTip, onGesture).
+--- o (optional): o.wait s before the banner goes by itself; o.done(choice,
+--- gone) once it is answered: "removed" (gone: the ids deleted), "kept" or
+--- "timeout". False when nothing was asked (another question is up, or no
+--- card is there).
+function App:askDelete(ids, why, o)
+  o = o or {}
+  if self.closed or self.chrome.question then return false end
+  local all, asked = RM.plan(self.store.scene, ids)
+  if #all == 0 then return false end
+  log("delete asked:", table.concat(all, ",", 1, asked), "by", why,
+    #all > asked and ("with " .. table.concat(all, ",", asked + 1)) or "")
+  return self:askBanner({ text = RM.question(#all - asked, asked), yes = RM.DELETE, no = RM.KEEP, wait = o.wait },
+    function(yes)
+      if yes then
+        local gone = self:deleteCards(RM.plan(self.store.scene, ids), why)
+        if o.done then o.done("removed", gone or {}) end
+      else
+        log(yes == nil and "delete not answered:" or "delete kept:", table.concat(ids, ","))
+        if o.done then o.done(yes == nil and "timeout" or "kept") end
+      end
+    end)
 end
 
 --- Cards ids (set: the same as keys) are leaving the canvas: carry mode and
@@ -783,7 +790,8 @@ end
 --- one is cancelled (koreader.canvas.answers forget), they leave the canvas
 --- and the store (saved), and the view gets one refresh in the settle mode
 --- (eink.canvas.refresh "flash"; `kind` "ui": only their area, for an ink
---- card the eraser emptied, as before). Nothing below moves up.
+--- card the eraser emptied, as before). Nothing below moves up. Returns
+--- the ids deleted.
 function App:deleteCards(ids, why, kind)
   local scene = self.store.scene
   local gone, set = {}, {}
@@ -792,7 +800,7 @@ function App:deleteCards(ids, why, kind)
       gone[#gone + 1], set[id] = id, true
     end
   end
-  if #gone == 0 then return end
+  if #gone == 0 then return gone end
   local area = self:letGo(gone, set)
   for _, id in ipairs(gone) do
     local c = S.get(scene, id)
@@ -803,29 +811,59 @@ function App:deleteCards(ids, why, kind)
   log("deleted", table.concat(gone, ","), "by", tostring(why))
   if area then self:redraw(area, kind or "flash") end
   self:dirtyStatus()
+  return gone
 end
 
 -- Clear ----------------------------------------------------------------------------------------
 
 --- A question in a hand-drawn banner across the top of the view
 --- (koreader.chrome ask): Clear's and the delete's. answer(yes) runs when
---- the user taps o.yes or o.no (onQuestionTap). False when one is up already.
+--- the user taps o.yes or o.no (onQuestionTap); with o.wait (s, Claude's
+--- requests), answer(nil) when that time passed first, and the banner goes.
+--- False when one is up already.
 function App:askBanner(o, answer)
   if self.closed or self.chrome.question then return false end
   local v, m = self.vrect, self.chrome.M
   self.chrome:ask{ text = o.text, note = o.note, yes = o.yes, no = o.no,
     banner = { x = v.x + m, y = v.y + T.space.s, w = v.w - 2 * m } }
   self.answer = answer
+  if o.wait then
+    UIManager:scheduleIn(o.wait, function()
+      if self.closed or self.answer ~= answer then return end -- answered (or a newer question)
+      self.chrome:closeQuestion()
+      self.answer = nil
+      answer(nil)
+    end)
+  end
   return true
 end
 
---- The header's Clear.
-function App:askClear()
-  if self:askBanner({ text = M.CLEAR_TEXT, note = M.CLEAR_NOTE, yes = M.CLEAR_YES, no = M.CLEAR_NO }, function(yes)
-    if yes then self:clearCanvas() else log("clear kept") end
-  end) then
-    log("clear asked")
-  end
+--- Asks whether to clear the canvas (the header's Clear, or Claude's
+--- request: o.by "claude"). o (optional): o.wait s before the banner goes
+--- by itself; o.done(choice, why): "cleared", "kept", "timeout", or
+--- "failed" with why (the archive failed; the canvas stays). False when
+--- another question is up.
+function App:askClear(o)
+  o = o or {}
+  local done = o.done or function() end
+  local asked = self:askBanner({ text = M.CLEAR_TEXT, note = M.CLEAR_NOTE, yes = M.CLEAR_YES, no = M.CLEAR_NO,
+    wait = o.wait }, function(yes)
+    if yes then
+      local ok, why = self:clearCanvas()
+      done(ok and "cleared" or "failed", why)
+    else
+      log(yes == nil and "clear not answered" or "clear kept")
+      done(yes == nil and "timeout" or "kept")
+    end
+  end)
+  if asked then log("clear asked", o.by and ("by " .. o.by) or "") end
+  return asked
+end
+
+--- A tap (finger or pen) on the chrome: `hit` is the part it landed on
+--- (koreader.chrome hit): the cross closes, Clear asks to clear.
+function App:onChromeHit(hit)
+  if hit == "close" then self:close() elseif hit == "clear" then self:askClear() end
 end
 
 --- A tap (finger or pen) while the banner is up: its yes or no; elsewhere nothing.
@@ -844,7 +882,8 @@ end
 --- report due and an ask under way are dropped, POST /kobo/new-document).
 --- Only then do the old cards let go (asks cancelled, spinners gone, live
 --- sheets closed) and an empty canvas shows (camera reset, caches emptied)
---- with one flashing refresh. When the archive fails, the canvas stays as it is.
+--- with one flashing refresh. When the archive fails, the canvas stays as it
+--- is. Returns true, or nil and why.
 function App:clearCanvas()
   local scene = self.store.scene
   local n = S.count(scene)
@@ -859,7 +898,7 @@ function App:clearCanvas()
     warn("the canvas could not be archived, it stays:", why)
     self.hint = "Clear failed: " .. tostring(why):sub(1, 60)
     self:dirtyStatus()
-    return
+    return nil, tostring(why)
   end
   log("canvas cleared,", n, "cards", info.dir and ("archived as " .. info.dir) or "(nothing to archive)")
   local ids, set = {}, {}
@@ -872,14 +911,17 @@ function App:clearCanvas()
   self:closeView()
   self:showCanvas()
   self:dirtyStatus()
+  return true
 end
 
---- New writing was kept on card id: it is asked about once the pen left.
-function App:wrote(id)
+--- New writing was kept on card id (`w.strokes`: its group, card-local, for
+--- the underline): it is asked about once underlined, or once the pen left
+--- (koreader.asker).
+function App:wrote(id, w)
   local e = self.live:get(id)
   if e then
     e.region = nil
-    if e.asker then e.asker:wrote() end
+    if e.asker then e.asker:wrote(w) end
   end
 end
 
@@ -915,11 +957,12 @@ function App:cardPNG(id)
   return kpen.pagePNG(w, h, function(bb) bb:blitFrom(bmp, 0, 0, 0, 0, w, h) end)
 end
 
---- Card id was asked about (koreader.asker, through koreader.canvas.live).
-function App:noteAsk(id, ev)
+--- Card id was asked about (koreader.asker, through koreader.canvas.live);
+--- `replace`: the answer card the answer replaces in place (rethink), or nil.
+function App:noteAsk(id, ev, replace)
   self.asked = id
   self.hint, self.event = nil, ev and ("sent: " .. tostring(ev.humanFriendlyMessage)) or nil
-  self.answers:asked(id)
+  self.answers:asked(id, replace)
 end
 
 --- Claude writes page `answer` as its answer to card `id`.
@@ -933,19 +976,14 @@ function App:answerOf(answer, id)
   end
 end
 
---- Before a press on card id goes out (sheet press).
+--- Before a press on card id goes out (sheet press): not twice within
+--- RESEND s. A press while Claude still answers is taken: it waits and goes
+--- out once Claude is free (koreader.asker ask, koreader.remote ask).
 function App:mayPress(id)
   local c = S.get(self.store.scene, id)
   if not c then return false end
-  local p = c.page
-  if p.sent_at and now() - p.sent_at < M.RESEND then
+  if asker.sent_recently(c.page.sent_at) then
     log("press ignored, answer already sent")
-    return false
-  end
-  if p.answer and self.remote and self.remote:busy() then
-    log("press ignored, Claude is busy")
-    self.hint = "Claude is still answering"
-    self:dirtyStatus()
     return false
   end
   return true
@@ -973,19 +1011,34 @@ function App:hostEvent(id, ev)
   self:dirtyStatus()
 end
 
--- The spinner ----------------------------------------------------------------------------------
+-- The spinner and the waiting dots -----------------------------------------------------------
+
+-- Both are small animations in the view (eink.canvas.spinner), kept apart
+-- (self.spins: one per pending ask; self.dots: one per streaming card) but
+-- drawn, stepped and removed by the same code: an entry is { key, card,
+-- kind = "spinner" or "dots", sp (the spinner's or the dots' state), bb (its
+-- bitmap) }. Each is part of the view (paintSpins, the view's overlay), so
+-- it moves with the canvas; its first frame gets a "ui" refresh, each next
+-- one an A2 refresh ("spin", through the refresh planner: never two A2
+-- frames in flight) of only what changes; none while the view moves or the
+-- pen writes; none after the app closed.
+
+local function list_of(self, e) return e.kind == "dots" and self.dots or self.spins end
+
+-- The canvas rect of entry e that changes per step, and its whole box.
+local function step_rect(e) return e.kind == "dots" and SP.dots_rect(e.sp) or SP.symbol_rect(e.sp) end
+local function box_rect(e) return e.kind == "dots" and SP.dots_rect(e.sp) or SP.rect(e.sp) end
 
 --- An ask about card `card` went out: a spinner (eink.canvas.spinner) at
 --- canvas point x, y, where its answer will appear, until the answer's
 --- first text (koreader.canvas.answers stops it). One per pending ask: an
---- older one goes. It is part of the view (paintSpins, the view's overlay),
---- so it moves with the canvas; its first frame gets a "ui" refresh, each
---- next one an A2 refresh of the symbol only (the word does not change).
+--- older one goes. Its first frame shows the word and the symbol, each next
+--- one changes the symbol only (the word does not change).
 function App:spinStart(key, card, x, y)
   if self.closed or not self.view or not self.view.bb then return end
   self:spinStop()
   local sp = SP.new{ key = key, x = x, y = y, env = paint.env(0, 0, 0), cam = self.cam }
-  local e = { key = key, card = card, sp = sp, bb = Blitbuffer.new(sp.w, sp.h, self.view.bb:getType()) }
+  local e = { key = key, card = card, kind = "spinner", sp = sp, bb = Blitbuffer.new(sp.w, sp.h, self.view.bb:getType()) }
   self.spins[key] = e
   self:spinPaint(e, true)
   SP.start(sp, now())
@@ -1003,30 +1056,68 @@ function App:spinning(id)
   return false
 end
 
---- Removes the spinner of ask `key` (nil: every spinner); its place gets a
---- "ui" refresh, so no A2 greys stay.
+--- Removes entry e: its bitmap goes and its place gets a "ui" refresh, so
+--- no A2 greys stay.
+function App:spinDrop(e)
+  local list = list_of(self, e)
+  if list[e.key] ~= e then return end
+  list[e.key] = nil
+  e.bb:free()
+  if not self.closed then
+    self:redraw(box_rect(e), "ui")
+    log(e.kind, e.key, "removed after", e.sp.tick, "frames")
+  end
+end
+
+--- Removes the spinner of ask `key` (nil: every spinner).
 function App:spinStop(key)
   local any = false
   for k, e in pairs(self.spins) do
     if key == nil or k == key then
-      self.spins[k] = nil
-      e.bb:free()
+      self:spinDrop(e)
       any = true
-      if not self.closed then
-        self:redraw(SP.rect(e.sp), "ui")
-        log("spinner", k, "removed after", e.sp.tick, "frames")
-      end
     end
   end
   if any and not self.closed and self.live then self.live:updateReading() end
 end
 
---- Draws spinner e's bitmap: the word and the symbol (`whole`), or the symbol only.
+--- The waiting dots of streaming card id (eink.canvas.spinner dots) at
+--- canvas box `box`, the place its next text goes, sized to body text of
+--- line height lh (koreader.canvas.live dots decides when and where).
+--- Dots that move keep their frame and beat (one timer goes on); their old
+--- place gets a "ui" refresh.
+function App:dotsAt(id, box, lh)
+  if self.closed or not self.view or not self.view.bb or type(box) ~= "table" then return end
+  local old = self.dots[id]
+  if old and SP.dots_same(old.sp, box.x, box.y, lh) then return end
+  local d = SP.dots{ key = id, x = box.x, y = box.y, lh = lh, cam = self.cam, from = old and old.sp }
+  if old then self:spinDrop(old) end
+  local e = { key = id, card = id, kind = "dots", sp = d, bb = Blitbuffer.new(d.w, d.h, self.view.bb:getType()) }
+  self.dots[id] = e
+  if not d.sent then SP.start(d, now()) end
+  self:spinPaint(e)
+  self:redraw(SP.dots_rect(d), "ui")
+  log(string.format("dots of card %s at %d,%d %dx%d%s", id, d.x, d.y, d.w, d.h, old and " (moved)" or ""))
+  self:spinLater(e, d.sent + SP.FRAME_S)
+end
+
+--- Removes the waiting dots of card id (nil: of every card).
+function App:dotsStop(id)
+  for k, e in pairs(self.dots) do
+    if id == nil or k == id then self:spinDrop(e) end
+  end
+end
+
+--- Draws entry e's bitmap: a spinner's word and symbol (`whole`) or its
+--- symbol only; the dots at their tick.
 function App:spinPaint(e, whole)
   local bb, sp = e.bb, e.sp
-  local scale = paint.scale
-  paint.scale = 1
-  local ok, err = pcall(function()
+  local ok, err = pcall(paint.with_scale, 1, function()
+    if e.kind == "dots" then
+      bb:fill(Blitbuffer.COLOR_WHITE)
+      paint.draw(bb, 0, 0, { SP.dots_item(sp) })
+      return
+    end
     if whole then
       bb:fill(Blitbuffer.COLOR_WHITE)
       paint.draw(bb, 0, 0, { SP.word_item(sp, paint.env(0, 0, 0)) })
@@ -1036,18 +1127,18 @@ function App:spinPaint(e, whole)
     end
     paint.draw(bb, 0, 0, { SP.symbol_item(sp) })
   end)
-  paint.scale = scale
-  if not ok then warn("the spinner could not be drawn:", err) end
+  if not ok then warn("the", e.kind, "could not be drawn:", err) end
 end
 
---- The view's overlay (koreader.canvas.render): the spinners in view rect r.
+--- The view's overlay (koreader.canvas.render): the spinners and the dots
+--- in view rect r; not the dots of a card being dragged (they come back
+--- where it lands, at their next step).
 function App:paintSpins(bb, cam, r)
-  for _, e in pairs(self.spins) do
-    local sp = e.sp
-    local sx, sy = C.to_screen(cam, sp.x, sp.y)
-    local vx, vy = floor(sx - cam.ox + 0.5), floor(sy - cam.oy + 0.5)
-    local i = G.intersect({ x = vx, y = vy, w = sp.w, h = sp.h }, r)
-    if i then bb:blitFrom(e.bb, i.x, i.y, i.x - vx, i.y - vy, i.w, i.h) end
+  for _, e in pairs(self.spins) do render.blit_at(bb, e.bb, cam, e.sp.x, e.sp.y, r) end
+  local lifted = {}
+  for _, id in ipairs(self.view and self.view.lifted and self.view.lifted.ids or {}) do lifted[id] = true end
+  for id, e in pairs(self.dots) do
+    if not lifted[id] then render.blit_at(bb, e.bb, cam, e.sp.x, e.sp.y, r) end
   end
 end
 
@@ -1055,23 +1146,29 @@ function App:spinLater(e, at)
   UIManager:scheduleIn(max(0, at - now()), function() self:spinTick(e) end)
 end
 
---- One look at spinner e: gone once no ask is pending (an error, a cancel,
---- a timeout: koreader.canvas.answers pending); else the next frame when it
---- is due, never while the view moves or the pen writes (eink.canvas.spinner step).
+--- One look at entry e. A spinner is gone once no ask is pending (an error,
+--- a cancel, a timeout: koreader.canvas.answers pending); dots follow
+--- their card (koreader.canvas.live dots: gone when its stream ended or was
+--- cut, moved when the card moved). Then the next frame when it is due,
+--- never while the view moves or the pen writes (eink.canvas.spinner step).
 function App:spinTick(e)
-  if self.closed or self.spins[e.key] ~= e then return end
-  if not self.answers:pending() then
+  if self.closed or list_of(self, e)[e.key] ~= e then return end
+  if e.kind == "dots" then
+    self.live:dots(e.key)
+    if self.dots[e.key] ~= e then return end -- gone, or moved (the new dots tick on)
+  elseif not self.answers:pending() then
     log("spinner", e.key, "stops: no ask is pending")
     return self:spinStop(e.key)
   end
   local sp = e.sp
   local go, at = SP.step(sp, now(), self.viewer:moving() or self.pen.down ~= nil)
   if go == "stop" then
-    warn("spinner", e.key, "gave up after", SP.MAX_S, "s")
+    warn(e.kind, e.key, "gave up after", SP.MAX_S, "s")
+    if e.kind == "dots" then return self:dotsStop(e.key) end
     return self:spinStop(e.key)
   end
   if go == true then
-    local cr = SP.symbol_rect(sp)
+    local cr = step_rect(e)
     if C.refresh_rect(self.cam, cr, M.GRID) then
       self:spinPaint(e, false)
       -- Through the refresh planner: never two A2 frames in flight (a pan right after waits).
@@ -1092,8 +1189,8 @@ local ENDS = { tap = true, double_tap = true, pan_release = true, hold_release =
 function App:onGesture(ges)
   if self.closed or not ges or not ges.pos then return true end
   local name = ges.ges
-  if name == "touch" then self.contact = inside(ges.pos, self.vrect) and "canvas" or "chrome" end
-  local contact = self.contact or (inside(ges.pos, self.vrect) and "canvas" or "chrome")
+  if name == "touch" then self.contact = G.contains(self.vrect, ges.pos.x, ges.pos.y) and "canvas" or "chrome" end
+  local contact = self.contact or (G.contains(self.vrect, ges.pos.x, ges.pos.y) and "canvas" or "chrome")
   if ENDS[name] then self.contact = nil end
   if self.chrome.question then
     -- The Clear banner takes every tap while it is up.
@@ -1102,8 +1199,7 @@ function App:onGesture(ges)
   end
   if contact == "chrome" then
     if (name == "tap" or name == "double_tap") and not self.pen:near() then
-      local hit = self.chrome:hit(ges.pos)
-      if hit == "close" then self:close() elseif hit == "clear" then self:askClear() end
+      self:onChromeHit(self.chrome:hit(ges.pos))
     end
     return true
   end
@@ -1155,6 +1251,7 @@ end
 function App:onCloseWidget()
   self.closed = true
   self:spinStop()
+  self:dotsStop()
   if self.remote then self.remote:dropReport() end
   if self.live then self.live:closeAll() end
   if self.answers then self.answers:stop() end
@@ -1287,6 +1384,5 @@ function M.copyPaper(opts)
 end
 
 M.App = App
-M.memory_fs = memory_fs -- the canvas's files in memory (tests/canvas_app.lua)
 
 return M

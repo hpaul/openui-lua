@@ -38,7 +38,7 @@ tools/koreader-emulator/run.sh
 | `KOREADER_DIR` | KOReader checkout with a built emulator. Default: `.local/koreader`. |
 | `OPENUI_APP` | The plugin app shown at start: `paper` (default), `canvas` or `none`. |
 | `OPENUI_SCENARIO` | A scenario file to play (see Scenarios). |
-| `OPENUI_PLUGIN` | Open the app from another plugin folder, for example an install staged by `tools/kobo/install.sh` into a scratch folder. |
+| `OPENUI_PLUGIN` | Open the app from another plugin folder, for example an install staged by `openui-kobo install` (`node bridge/src/cli.ts install`) into a scratch folder. |
 | `OPENUI_BRIDGE_URL`, `OPENUI_DOC_DIR`, `OPENUI_AUTO_ASK=0` | The bridge, the document folder, auto-answer off, for this run (`hosts/koreader/settings.lua`). |
 | `OPENUI_CANVAS_DIR`, `OPENUI_CANVAS_SEED=fixtures`, `OPENUI_CANVAS_SETTLE=ui` | The canvas folder; an empty canvas starts with 30 cards from `tests/fixtures/pages` instead of the paper pages; the settle refresh after a pan (`partial` is the default). |
 | `OPENUI_MOUSE_PEN` | `0`: the right mouse button stays a finger. |
@@ -71,7 +71,7 @@ A scenario is a Lua file in `scenarios/` that returns a list of steps: pen strok
 tools/koreader-emulator/scenario.sh paper
 ```
 
-`scenario.sh` starts a bridge on port 8797 (`SCENARIO_PORT`) whose Claude is `tools/bridge/test/fake-claude.ts` (it answers with `scenarios/<name>-answer.txt`), runs the emulator without a window at 1264x1680 with an empty document, and stops both at the end. The output is in `.local/scenarios/<name>/`: the screenshots, `steps.log`, `emu.log`, `bridge.log`, the bridge's `events.jsonl` and the document folder `doc/`. Two runs of the same scenario give the same screenshots and, with times and session ids left out, the same events.
+`scenario.sh` starts a bridge on port 8797 (`SCENARIO_PORT`) whose Claude is `bridge/test/fake-claude.ts` (it answers with `scenarios/<name>-answer.txt`), runs the emulator without a window at 1264x1680 with an empty document, and stops both at the end. The output is in `.local/scenarios/<name>/`: the screenshots, `steps.log`, `emu.log`, `bridge.log`, the bridge's `events.jsonl` and the document folder `doc/`. Two runs of the same scenario give the same screenshots and, with times and session ids left out, the same events.
 
 `paper.lua` covers the paper app: an agent's page that is split onto two pages, a strike that removes a callout, handwriting in a field, a slider and a button with the pen, a blank page, auto-answer twice with the answer drawn while it streams, a press on Claude's answer, a long page split twice, a swipe back, and a new document.
 

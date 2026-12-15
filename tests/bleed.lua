@@ -9,14 +9,7 @@
 -- Usage: luajit tests/bleed.lua   or   lua tests/bleed.lua
 -- SEEDS=<n> changes the seed count (default 5000).
 
-local function script_dir()
-  local src = debug.getinfo(1, "S").source
-  local path = src:sub(1, 1) == "@" and src:sub(2) or src
-  return path:match("^(.*)/[^/]*$") or "."
-end
-package.path = script_dir() .. "/?.lua;" .. package.path
-
-local L = require("canvas_lib")
+local L = dofile((debug.getinfo(1, "S").source:match("^@(.*)/[^/]*$") or ".") .. "/lib.lua")
 local B = require("eink.bleed")
 local hand = require("eink.hand")
 local T = require("eink.tokens")

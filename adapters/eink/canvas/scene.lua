@@ -47,6 +47,7 @@ Pure Lua: no globals, no host calls.
 ]]
 
 local G = require("eink.canvas.geom")
+local js = require("openui.js")
 local I = require("eink.canvas.index")
 local bleed = require("eink.bleed")
 
@@ -74,7 +75,7 @@ S.MARGIN = 48
 
 -- A finite number (any size: the callers clamp), or nil.
 local function num(v)
-  if type(v) ~= "number" or v ~= v or v == math.huge or v == -math.huge then return nil end
+  if not js.is_finite(v) then return nil end
   return v
 end
 
@@ -85,7 +86,7 @@ local function clamp(v, lo, hi)
 end
 
 local function clean_id(v)
-  if type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge then v = tostring(v) end
+  if js.is_finite(v) then v = tostring(v) end
   if type(v) ~= "string" or #v == 0 or #v > S.LIMITS.id then return nil end
   return v
 end

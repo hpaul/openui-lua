@@ -4,3 +4,5 @@
 /.local/
 /build/
 /hosts/koreader/openui.koplugin/lib/
+/node_modules/
+/bridge/dist/

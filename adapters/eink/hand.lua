@@ -92,9 +92,11 @@ local function stroke(x1, y1, x2, y2, st, rnd, overlay, fix1, fix2)
   return out
 end
 
---- Halves the roughness of small shapes, as Excalidraw does.
-local function sized(st, w, h)
-  if w * h < (st.small_w or 0) * (st.small_h or 0) then
+--- Halves the roughness of small shapes, as Excalidraw does. `s` (default
+--- 1) is the scale the shape is drawn at (eink.bleed bounds scaled shapes).
+local function sized(st, w, h, s)
+  s = s or 1
+  if w * h < (st.small_w or 0) * s * (st.small_h or 0) * s then
     local c = {}
     for k, v in pairs(st) do c[k] = v end
     c.roughness = (st.roughness or 1) / 2
@@ -102,6 +104,7 @@ local function sized(st, w, h)
   end
   return st
 end
+M.sized = sized
 
 local function line_into(out, x1, y1, x2, y2, st, rnd)
   out[#out + 1] = stroke(x1, y1, x2, y2, st, rnd, false)

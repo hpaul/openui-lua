@@ -15,49 +15,41 @@
 --   - an agent's page goes to a free place in the view;
 --   - an edit of a card is merged into it and reported with its text;
 --   - auto-answer: new writing on an ink card is asked about with
---     "canvas": true once the pen has been away AUTO_ASK_PAUSE s;
+--     "canvas": true once the pen has been away AUTO_ASK_PAUSE s (Answer
+--     when I: pause), or at once when it is underlined (underline: a pause
+--     never asks); underlined again, writing that has an answer card asks
+--     with "replace": that card, whose spinner shows in it, and the edit
+--     that comes redraws that card (rethink in place, no new card);
 --   - the spinner: from the ask, at the place the answer card then takes,
 --     until the page (or an edit) starts; no ask pending after an error or
 --     a cancel; the reading sign waits while it shows; the answer goes where
 --     its spinner was even after a pan, and moves only for a card that came
---     onto that place meanwhile.
+--     onto that place meanwhile;
+--   - the bridge still answering (HTTP 409): the ask waits with no error,
+--     is not sent while Claude's page streams, then goes again with the
+--     same body; more writing drops it (a new ask follows the pause);
+--     after BUSY_WAIT s it fails in words, without the HTTP status;
+--   - the waiting dots: parts still to come draw nothing; the dots show at
+--     the first of them (where the next text goes) from the first batch
+--     that has one, move as the text comes, and stop with the last batch,
+--     a cut, or when the card's sheet closes.
 --
 -- Usage: luajit tests/canvas_answers.lua   or   lua tests/canvas_answers.lua
 
-local L = dofile((debug.getinfo(1, "S").source:match("^@(.*)/[^/]*$") or ".") .. "/canvas_lib.lua")
+local L = dofile((debug.getinfo(1, "S").source:match("^@(.*)/[^/]*$") or ".") .. "/lib.lua")
 package.path = L.ROOT .. "/hosts/?.lua;" .. L.ROOT .. "/tests/?.lua;" .. package.path
 local build = jit and "luajit" or (_VERSION == "Lua 5.5" and "lua" or nil)
 if build then package.cpath = L.ROOT .. "/build/clay/" .. build .. "/?.so;" .. package.cpath end
 
 local K = require("fake_koreader").install()
-package.preload["logger"] = function() return { info = function() end, dbg = function() end, warn = function() end } end
-package.preload["ffi/blitbuffer"] = function()
-  local BB = { TYPE_BB8 = 8, COLOR_WHITE = 0xFF, COLOR_BLACK = 0 }
-  function BB.new(w, h, t)
-    return { w = w, h = h, t = t, getWidth = function(s) return s.w end, getHeight = function(s) return s.h end,
-      fill = function() end, paintRect = function() end, blitFrom = function() end, free = function() end }
-  end
-  return BB
-end
-package.preload["datastorage"] = function() return { getDataDir = function() return "/tmp" end } end
-package.preload["ui/geometry"] = function() return { new = function(_, t) return t end } end
-package.preload["device"] = function()
-  return { screen = { DEVICE_ROTATED_UPRIGHT = 0, getTouchRotation = function() return 0 end,
-    bb = { paintRect = function() end } } }
-end
-package.preload["koreader.paper_app"] = function() return { SCALE = 1.0, SPACE = 0.85, CHROME = 0.85, STATUS = 0.75 } end
 
 local openui = require("openui")
 local json = openui.json
 local S = require("eink.canvas.scene")
 local C = require("eink.canvas.camera")
 local G = require("eink.canvas.geom")
-local kpen = require("koreader.pen")
-local card = require("koreader.canvas.card")
-local cache = require("koreader.canvas.cache")
-local store = require("koreader.canvas.store")
-local live = require("koreader.canvas.live")
 local answers = require("koreader.canvas.answers")
+local fake_host = require("fake_canvas_host")
 
 local T = L.suite("canvas_answers")
 local ok = T.ok
@@ -76,85 +68,8 @@ local function decode(text)
   return setmetatable({}, { __index = function(_, k) return openui.js.get(o, k) end })
 end
 
-local function memfs()
-  local files = {}
-  local fs = {}
-  function fs.read(path) return files[path] end
-  function fs.write(path, data) files[path] = data; return true end
-  function fs.remove(path) files[path] = nil; return true end
-  function fs.rename(a, b) files[b], files[a] = files[a], nil; return true end
-  function fs.mkdir() return true end
-  function fs.list() return {} end
-  return fs
-end
-
--- A canvas app with only what live.lua and answers.lua use.
-local function make_host(o)
-  o = o or {}
-  K.reset()
-  local host = { closed = false, answer_of = {}, logs = {}, redraws = {}, changed = {}, wrote_ids = {}, spins = {},
-    spin_log = {} }
-  host.store = store.open{ dir = "/c", fs = memfs(), schedule = function() end, unschedule = function() end,
-    clock = function() return 0 end }
-  host.library = lib
-  host.vrect = { x = 0, y = 96, w = 1264, h = 1504 }
-  host.cam = C.new{ x = 0, y = 0, w = 1264, h = 1504, ox = 0, oy = 96 }
-  host.settings = { autoAsk = function() return o.auto == true end, bridgeUrl = function() return "http://b:1" end }
-  host.pen = kpen.new{ widget = host, paint_kept = false }
-  host.cache = cache.new{ render = function(c) return card.render(c, lib, host.store.scene, host.live:sheetOf(c.id)) end }
-  host.live = live.new{ host = host }
-  host.answers = answers.new{ host = host }
-  function host:log(...) self.logs[#self.logs + 1] = table.concat({ ... }, " ") end
-  function host:warn(...) self:log("WARN", ...) end
-  function host:redraw(cr, kind) self.redraws[#self.redraws + 1] = { cr = cr, kind = kind } end
-  -- As koreader.canvas.app cardsMoved: saved, their answer regions found again.
-  function host:cardsMoved(ids)
-    self.moved = self.moved or {}
-    self.moved[#self.moved + 1] = table.concat(ids, ",")
-    self.store:changed(nil, self.cam)
-    self.live:moved(ids)
-  end
-  function host:dirtyStatus() end
-  function host:cardPNG(id) return "PNG:" .. tostring(id) end
-  function host:hostEvent() end
-  function host:mayPress() return true end
-  function host:cardChanged(id, kind)
-    self.changed[#self.changed + 1] = kind
-    self.live:sync(id)
-  end
-  function host:wrote(id)
-    self.wrote_ids[#self.wrote_ids + 1] = id
-    local e = self.live:get(id)
-    if e and e.asker then e.asker:wrote() end
-  end
-  function host:answerOf(answer, id)
-    self.answers:started(answer)
-    self.answer_of[answer] = id
-  end
-  function host:noteAsk(id)
-    self.asked = id
-    self.answers:asked(id)
-  end
-  -- The spinner, as koreader.canvas.app keeps it (no drawing here).
-  function host:spinStart(key, id, x, y)
-    self:spinStop()
-    self.spins[key] = { key = key, card = id, x = x, y = y }
-    self.spin_log[#self.spin_log + 1] = "start " .. key
-    self.live:updateReading()
-  end
-  function host:spinStop()
-    for k in pairs(self.spins) do
-      self.spins[k] = nil
-      self.spin_log[#self.spin_log + 1] = "stop " .. k
-    end
-  end
-  function host:spinning(id)
-    for _, e in pairs(self.spins) do if e.card == id then return true end end
-    return false
-  end
-  host.answers:start()
-  return host, K.streams.listen.opts
-end
+-- A canvas app with only what live.lua and answers.lua use (tests/fake_canvas_host.lua).
+local function make_host(o) return fake_host.new{ library = lib, auto = o and o.auto } end
 
 local ANSWER = 'root = Card([h, t])\nh = CardHeader("Hello")\nt = TextContent("An answer beside the writing, '
   .. 'long enough to wrap onto a few lines of the card so that it grows.")\n'
@@ -488,6 +403,212 @@ do -- a card deleted while its ask is still on its way: the ask is cancelled (th
   ok("delete in flight: cancelled, nothing pending, no spinner", n == 1 and host.remote.asking == nil
     and host.answers:pending() == false and next(host.spins) == nil, n)
   ok("delete of another card: nothing cancelled", host.answers:forget({ "zz" }) == 0)
+end
+
+do -- the bridge is still answering (HTTP 409, Kobo log 14 Dec): the ask waits, no error shows, then it goes
+  local remote = require("koreader.remote")
+  local BUSY = "HTTP 409: Claude is already answering a page."
+  local host, listen = make_host({ auto = true })
+  ink_card(host, "ink-q", 40, 200)
+  host:wrote("ink-q")
+  K.advance(3)
+  local first = K.streams.asks[1]
+  ok("busy: one ask went out", first ~= nil and #K.streams.asks == 1)
+  first.opts.on_error(BUSY, 409)
+  ok("busy: no error on the status line", host.hint == nil, host.hint)
+  ok("busy: the ask still waits (pending, its spinner)", host.remote.asking ~= nil and host.answers:pending()
+    and only_spin(host) ~= nil)
+  -- Claude's other answer streams meanwhile: the ask is not sent while it does.
+  listen.on_page("ab-o", "answer")
+  K.advance(remote.BUSY_RETRY + 1)
+  ok("busy: not sent again while Claude's page streams", #K.streams.asks == 1, #K.streams.asks)
+  listen.on_chunk(ANSWER, "ab-o")
+  listen.on_page_done("ab-o")
+  K.advance(remote.BUSY_RETRY + 0.5)
+  local again = K.streams.asks[2]
+  ok("busy: sent again once Claude is free, the same ask", #K.streams.asks == 2 and again.opts.body == first.opts.body,
+    #K.streams.asks)
+  again.opts.on_started("ab-q", "page")
+  listen.on_page("ab-q", "answer")
+  local a = S.get(host.store.scene, "ab-q")
+  ok("busy: its answer goes beside the asked card", a ~= nil and a.from == "ink-q")
+  ok("busy: still no error", host.hint == nil, host.hint)
+
+  -- The user writes more while it waits: the waiting ask is dropped, never sent again.
+  local h2 = make_host({ auto = true })
+  ink_card(h2, "ink-w", 40, 200)
+  h2:wrote("ink-w")
+  K.advance(3)
+  K.streams.asks[1].opts.on_error(BUSY, 409)
+  h2:wrote("ink-w")
+  ok("busy, more writing: the waiting ask is dropped", h2.remote.asking == nil)
+  K.advance(remote.BUSY_RETRY + 0.05)
+  local resent = false
+  for _, l in ipairs(h2.logs) do if l:find("sent again", 1, true) then resent = true end end
+  ok("busy, more writing: the dropped ask is not sent again", not resent)
+  ok("busy, more writing: one new ask with all the writing, after the pause", #K.streams.asks == 2
+    and decode(K.streams.asks[2].opts.body).auto == true, #K.streams.asks)
+
+  -- Claude stays busy longer than BUSY_WAIT: the ask fails, in words, without the HTTP status.
+  local h3 = make_host({ auto = true })
+  ink_card(h3, "ink-l", 40, 200)
+  h3:wrote("ink-l")
+  K.advance(3)
+  local n = 0
+  while K.streams.asks[#K.streams.asks] and n < 1000 and h3.remote.asking do
+    local last = #K.streams.asks
+    K.streams.asks[last].opts.on_error(BUSY, 409)
+    K.advance(remote.BUSY_RETRY + 0.05)
+    n = n + 1
+  end
+  ok("busy too long: it gives up after BUSY_WAIT s", h3.remote.asking == nil
+    and n <= math.ceil(remote.BUSY_WAIT / remote.BUSY_RETRY) + 1, n)
+  ok("busy too long: the status line says so without HTTP 409", type(h3.hint) == "string"
+    and not h3.hint:find("409", 1, true), h3.hint)
+end
+
+-- The waiting dots (user, 14 Dec): placeholders draw nothing; the dots show where the next text goes.
+local SP = require("eink.canvas.spinner")
+local DOTS = { 'root = Card([h, t, u])\nh = CardHeader("Dots")\n', 't = TextContent("The first part.")\n',
+  'u = TextContent("The second part.")\n' }
+
+-- The canvas box of the first placeholder card id shows now, and its item.
+local function first_wait(host, id)
+  local c = S.get(host.store.scene, id)
+  local s = host.live:sheetOf(id)
+  for _, it in ipairs(s and s.view.items or {}) do
+    if it.placeholder then return { x = c.x + it.x, y = c.y + it.y, w = it.w, h = it.h }, it end
+  end
+end
+
+do -- dots: from the first batch with a placeholder, moved as the text comes, gone with the last batch
+  local host, listen = make_host()
+  ink_card(host, "ink-1", 40, 200)
+  host.asked = "ink-1"
+  listen.on_page("ab-d", "answer")
+  ok("no dots before any text", host.dots["ab-d"] == nil and #host.dots_log == 0, table.concat(host.dots_log, "; "))
+  listen.on_chunk(DOTS[1], "ab-d")
+  local box, it = first_wait(host, "ab-d")
+  local d = host.dots["ab-d"]
+  ok("the first batch with a placeholder: dots", d ~= nil, table.concat(host.dots_log, "; "))
+  ok("placeholders draw nothing", it ~= nil and #it.ops == 0, it and #it.ops)
+  ok("the dots are at the first placeholder, in canvas coordinates", d and box and d.box.x == box.x and d.box.y == box.y,
+    d and box and (d.box.x .. "," .. d.box.y .. " vs " .. box.x .. "," .. box.y))
+  local lh = host.live:sheetOf("ab-d"):lineHeight("prose")
+  ok("sized to the card's body text", d and d.lh == lh and lh > 0, d and d.lh)
+  K.advance(2)
+  listen.on_chunk(DOTS[2], "ab-d")
+  local box2, it2 = first_wait(host, "ab-d")
+  local d2 = host.dots["ab-d"]
+  ok("the next part came: the dots moved down to the next placeholder", it2 and d2 and d
+    and d2.box.y == box2.y and d2.box.y > d.box.y, table.concat(host.dots_log, "; "))
+  K.advance(2)
+  listen.on_chunk(DOTS[3], "ab-d")
+  listen.on_page_done("ab-d")
+  K.advance(2)
+  ok("the last batch: the dots stop", host.dots["ab-d"] == nil and host.dots_log[#host.dots_log] == "stop ab-d",
+    table.concat(host.dots_log, "; "))
+  ok("no placeholder left in the whole card", first_wait(host, "ab-d") == nil)
+  ok("SP.next_spot agrees", SP.next_spot(host.live:sheetOf("ab-d").view.items) == nil)
+end
+
+do -- dots: a card that leaves (its live sheet closes) takes its dots; a cut stream shows none on the next look
+  local host, listen = make_host()
+  ink_card(host, "ink-1", 40, 200)
+  host.asked = "ink-1"
+  listen.on_page("ab-e", "answer")
+  listen.on_chunk(DOTS[1], "ab-e")
+  ok("dots while it streams", host.dots["ab-e"] ~= nil)
+  host.live:close("ab-e")
+  ok("the card's sheet closed: no dots", host.dots["ab-e"] == nil)
+  listen.on_page("ab-f", "answer")
+  listen.on_chunk(DOTS[1], "ab-f")
+  ok("dots for the next answer", host.dots["ab-f"] ~= nil)
+  host.live:sheetOf("ab-f").writing = false -- the stream was cut (answers deliverPage)
+  host.live:dots("ab-f")
+  ok("a cut stream: no dots at the next look", host.dots["ab-f"] == nil)
+end
+
+do -- Answer when I underline: plain writing never asks; an underline does; rethink replaces the answer card in place
+  local function underline_host(when)
+    local host, listen = fake_host.new{ library = lib, auto = true, answer_when = when }
+    ink_card(host, "ink-r", 40, 200)
+    return host, listen
+  end
+  -- New ink on card id, kept as the pen keeps it: in the card's free ink, then wrote().
+  local function keep(host, id, st)
+    local e = host.live:get(id)
+    local c = S.get(host.store.scene, id)
+    e.sheet:stash()
+    c.page.ink[#c.page.ink + 1] = st
+    e.sheet:mapInk()
+    host:wrote(id, { strokes = { st } })
+  end
+  local function line(x0, y0, x1, y1)
+    local st = {}
+    for i = 0, 40 do st[#st + 1] = { x = x0 + (x1 - x0) * i / 40, y = y0 + (y1 - y0) * i / 40, t = i * 0.005 } end
+    return st
+  end
+  -- A word of handwriting: arches from x0, y0, 160 px wide, 25 px tall.
+  local function word(x0, y0)
+    local st = {}
+    for i = 0, 8 do st[#st + 1] = { x = x0 + 20 * i, y = y0 + ((i % 2 == 0) and 25 or 0), t = i * 0.05 } end
+    return st
+  end
+  local host, listen = underline_host("underline")
+  keep(host, "ink-r", line(40, 150, 60, 175)) -- a short slanted stroke: plain writing
+  K.advance(5)
+  ok("underline mode: writing and a long pause ask nothing", #K.streams.asks == 0, #K.streams.asks)
+  keep(host, "ink-r", line(30, 186, 190, 188)) -- just under the writing, most of its width
+  K.advance(0.5)
+  local b = K.streams.asks[1] and decode(K.streams.asks[1].opts.body)
+  ok("underline mode: the underline asks at once", b ~= nil and b.page == "ink-r" and b.underline == true
+    and b.auto == true and b.canvas == true)
+  ok("underline mode: nothing to replace yet", b and b.replace == nil)
+  K.streams.asks[1].opts.on_started("ab-r", "page")
+  listen.on_page("ab-r", "answer")
+  listen.on_chunk(ANSWER, "ab-r")
+  listen.on_page_done("ab-r")
+  K.advance(2)
+  local ab = S.get(host.store.scene, "ab-r")
+  ok("the answer card is linked to the writing", ab and ab.from == "ink-r")
+  ok("replaceOf: the writing's answer card", host.answers:replaceOf("ink-r") == "ab-r")
+  ok("replaceOf: none for Claude's own card (writing there is the next turn)", host.answers:replaceOf("ab-r") == nil)
+  ok("replaceOf: none for an unknown card", host.answers:replaceOf("nope") == nil)
+  -- More writing, then an underline under it: the ask replaces the answer card.
+  local c = S.get(host.store.scene, "ink-r")
+  keep(host, "ink-r", word(40, 215))
+  K.advance(3)
+  ok("rethink: more writing alone asks nothing", #K.streams.asks == 1)
+  keep(host, "ink-r", line(30, 252, 200, 254))
+  K.advance(0.5)
+  b = K.streams.asks[2] and decode(K.streams.asks[2].opts.body)
+  ok("rethink: the second underline asks, naming the answer card to replace", b and b.underline == true
+    and b.replace == "ab-r", b and b.replace)
+  local sp = only_spin(host)
+  ok("rethink: the spinner shows in that answer card", sp and sp.x == ab.x and sp.y == ab.y and sp.card == "ink-r")
+  local n = S.count(host.store.scene)
+  K.streams.asks[2].opts.on_started("ab-r", "edit")
+  listen.on_page("e-r", "answer", "ab-r")
+  listen.on_chunk('root = Card([h2])\nh2 = CardHeader("Rethought")\n', "e-r")
+  listen.on_page_done("e-r")
+  K.advance(2)
+  ok("rethink: the new answer is drawn in the same card, no new card", S.count(host.store.scene) == n
+    and ab.page.text:find("Rethought", 1, true) ~= nil and ab.page.text:find("Hello", 1, true) == nil, ab.page.text)
+  ok("rethink: the spinner is gone", only_spin(host) == nil and next(host.spins) == nil)
+  ok("rethink: the writing still has one answer card", #S.linked(host.store.scene, c.id) == 1)
+
+  -- Pause mode: as before, the same underline is writing, asked about after the pause, never a replace.
+  local hp = underline_host("pause")
+  hp.pen.frame_at = K.t -- the pen is still near
+  keep(hp, "ink-r", line(30, 186, 190, 188))
+  K.advance(0.5)
+  ok("pause mode: no ask right after an underline", #K.streams.asks == 0)
+  hp.pen.frame_at = nil
+  K.advance(3)
+  local bp = K.streams.asks[1] and decode(K.streams.asks[1].opts.body)
+  ok("pause mode: asked after the pause, without underline or replace", bp and bp.auto == true
+    and bp.underline == nil and bp.replace == nil)
 end
 
 T.done()

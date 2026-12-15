@@ -1,6 +1,6 @@
 --[[
 The canvas and the bridge (phase P5): pages and edits from the bridge
-(tools/bridge, protocol in tools/bridge/src/kobo.ts; the canvas's own part,
+(bridge/, protocol in bridge/src/kobo.ts; the canvas's own part,
 phase P6, is koreader.canvas.tools), through the
 paper app's bridge session (hosts/koreader/remote.lua), become cards.
 
@@ -25,6 +25,13 @@ paper app's bridge session (hosts/koreader/remote.lua), become cards.
   - A card that grew (a page or an edit that came) pushes the cards below
     it down, once, when the answer is whole (D5, eink.canvas.place
     push_down).
+  - Rethink in place: an underlined ask about writing that already has an
+    answer card (replaceOf: the newest of Claude's answer cards linked to it;
+    none for Claude's own card, where writing is the next turn) names that
+    card ("replace", koreader.asker); the bridge has Claude write the whole
+    answer again as an edit of it, so the new answer streams into the same
+    card (its root re-declared: the old parts go) and no card is added. Its
+    spinner shows in that card.
   - While an ask waits, a spinner (eink.canvas.spinner, drawn by the app's
     spinStart) shows where its answer card will go (placeNew, as for the
     page that comes), from the ask until the first page or edit starts;
@@ -35,7 +42,10 @@ paper app's bridge session (hosts/koreader/remote.lua), become cards.
     local a = answers.new{ host = app }
     a:start()            -- listen to the bridge (once)
     a:stop()
-    a:asked(id)          -- an ask about card id went out: its spinner
+    a:asked(id, replace) -- an ask about card id went out: its spinner (in
+                         -- answer card `replace` when the ask replaces it)
+    a:replaceOf(id)      -- Claude's answer card to card id that an underlined
+                         -- ask replaces in place (rethink), or nil
     a:started(id)        -- the bridge named the answer page (ask reply)
     a:pending()          -- whether an ask still waits for its answer
     a:forget(ids)        -- cards ids were deleted: an ask about one that still
@@ -52,7 +62,6 @@ card id, x, y), spinStop(), hint, asked (the card last asked about),
 answer_of (answer page id -> asked card id).
 ]]
 
-local openui = require("openui")
 local G = require("eink.canvas.geom")
 local C = require("eink.canvas.camera")
 local S = require("eink.canvas.scene")
@@ -60,6 +69,7 @@ local P = require("eink.canvas.place")
 local bleed = require("eink.bleed")
 local doc = require("koreader.doc")
 local sheet = require("koreader.sheet")
+local chrome = require("koreader.chrome")
 local remote = require("koreader.remote")
 local card = require("koreader.canvas.card")
 local tools = require("koreader.canvas.tools")
@@ -68,7 +78,6 @@ local floor, max, min = math.floor, math.max, math.min
 
 local M = {}
 
-M.MAX_STATUS_ERROR = 90
 M.START_WAIT = 10 -- s: once the bridge named the answer page, the spinner waits this long for it to start
 
 local Answers = {}
@@ -79,11 +88,7 @@ function M.new(opts)
   return setmetatable({ host = opts.host, grows = {}, gone = {}, dropped = {} }, Answers)
 end
 
-local function clip(message)
-  message = tostring(message)
-  if #message > M.MAX_STATUS_ERROR then message = message:sub(1, M.MAX_STATUS_ERROR) .. "..." end
-  return message
-end
+local clip = chrome.clip_status
 
 function Answers:scene() return self.host.store.scene end
 
@@ -145,20 +150,40 @@ end
 
 -- The spinner while an ask waits -----------------------------------------------------------------
 
+--- Claude's answer card to card id that an underlined ask replaces (see
+--- "Rethink in place"), or nil.
+function Answers:replaceOf(id)
+  local scene = self:scene()
+  local c = S.get(scene, id)
+  if not c or c.page.answer then return nil end
+  local found
+  for _, k in ipairs(S.linked(scene, id)) do
+    local a = S.get(scene, k)
+    if a and a.page.answer and a.page.kind == "claude" then found = k end
+  end
+  return found
+end
+
 --- An ask about card id went out (host noteAsk): the answer page's place
 --- is chosen now and held (self.held) until the page comes, and a spinner
---- shows there, keyed by the ask (card id and a count).
-function Answers:asked(id)
+--- shows there, keyed by the ask (card id and a count). An ask that
+--- replaces answer card `replace` shows its spinner in that card instead.
+function Answers:asked(id, replace)
   local host = self.host
   self.asks = (self.asks or 0) + 1
   self.started_at = nil
   self.held = nil
+  local key = tostring(id) .. "#" .. self.asks
+  local rc = replace and S.get(self:scene(), replace)
+  if rc then
+    host:spinStart(key, id, rc.x, rc.y)
+    return
+  end
   local ok, spot = pcall(self.placeNew, self, nil, "answer")
   if not ok or type(spot) ~= "table" then
     host:warn("no place for the spinner of the ask about card", id, ok and "" or tostring(spot))
     return
   end
-  local key = tostring(id) .. "#" .. self.asks
   if spot.from then self.held = { key = key, spot = spot } end
   host:spinStart(key, id, spot.x, spot.y)
 end
@@ -193,7 +218,7 @@ end
 function Answers:pending()
   local r = self.host.remote
   if not r then return false end
-  if r.asking or r.waiting or r.editing then return true end
+  if r.asking or r.queued or r.waiting or r.editing then return true end
   return self.started_at ~= nil and sheet.now() - self.started_at < M.START_WAIT
 end
 
@@ -211,6 +236,10 @@ function Answers:forget(ids)
     if r.asking and gone[r.asking.page] then
       host:log("ask about card", r.asking.page, "cancelled: the card was deleted")
       r:cancelAsk()
+      n = n + 1
+    end
+    if r.queued and gone[r.queued.page] then
+      r:dropPress()
       n = n + 1
     end
     if r.waiting and gone[r.waiting.page] then r.waiting, n = nil, n + 1 end
@@ -261,16 +290,7 @@ function Answers:grown(id)
   if not old or not c then return end
   local plan = P.push_down(scene, id, old)
   if #plan == 0 then return end
-  local area, ids = nil, {}
-  for _, m in ipairs(plan) do
-    local o = S.get(scene, m.id)
-    if o then area, ids[#ids + 1] = G.union(area, o.pb), m.id end
-  end
-  P.apply(scene, plan)
-  for _, m in ipairs(plan) do
-    local o = S.get(scene, m.id)
-    if o then area = G.union(area, o.pb) end
-  end
+  local _, ids, area = P.apply(scene, plan)
   -- Saved, and their answer regions are found again where they are now.
   self.host:cardsMoved(ids)
   self.host:log(string.format("card %s grew: %d cards below pushed down (first by %d px)", id, #plan, plan[1].dy))
@@ -442,10 +462,7 @@ function Answers:applyEdit(e)
     host:warn("edit", e.id, "of card", e.target, "not applied:", why)
     host.hint = "an edit could not be applied: " .. clip(why)
     host:dirtyStatus()
-    if r then
-      r:send("/kobo/page", { page = e.target, kind = c and c.page.kind or "claude", change = "edit", ink = false,
-        removed = openui.js.array({}), edit = e.id, editError = why }, 3)
-    end
+    if r then r:editRefused(e, c and c.page.kind or "claude", why) end
   end
   if not c or not s then return refuse("the tablet has no such card") end
   local page = c.page
@@ -453,10 +470,7 @@ function Answers:applyEdit(e)
   if not merged then return refuse(why) end
   local ok, err = pcall(s.applyEdit, s, e, merged)
   if not ok then return refuse("applying it failed: " .. tostring(err)) end
-  if page.kind == "blank" then
-    page.kind = "claude"
-    page.answer = e.kind == "answer" or nil
-  end
+  doc.claude_page(page, e.kind)
   host.store:changed(page)
   host.live:sync(e.target)
   self:grown(e.target)

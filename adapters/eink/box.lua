@@ -46,7 +46,6 @@ Pure Lua over eink.clay: no host calls, no globals.
 local F = require("eink.clay")
 local T = require("eink.tokens")
 local hand = require("eink.hand")
-local D = require("eink.draw")
 local bleed = require("eink.bleed")
 
 local floor, max, min = math.floor, math.max, math.min
@@ -247,6 +246,14 @@ end
 --- The sizing a child takes across its parent: set by the parent.
 function Decl:w() return self.cw end
 function Decl:h() return self.chh end
+
+--- The width of a part that fills its parent, also in a row: the parent's
+--- sizing, but "grow" where that sizing is "fit".
+function Decl:fill_w()
+  local w = self.cw
+  if w[1] == "fit" then return { "grow" } end
+  return w
+end
 
 --- Runs fn with the child sizings for children of a container (`row`:
 --- the container is a row).
@@ -478,7 +485,7 @@ function Decl:children(list, key, o)
   return declared
 end
 
---- A name still to come: a pencil placeholder in its place.
+--- A name still to come: a placeholder in its place.
 function Decl:slot(slot, key, o)
   local name = "await:" .. slot.name
   local l = self:lh("prose")
@@ -531,7 +538,7 @@ function Decl:node(node, key)
   local did
   local status = B.status(self.st, node)
   if status == "placeholder" then
-    -- Laid out as it is so far, but drawn as a pencil placeholder at least
+    -- Laid out as it is so far, but painted as a placeholder at least
     -- one line tall.
     local mh = self:lh("prose") + self.sp.m
     local hs = self.chh and { "grow", mh } or { "fit", mh }
@@ -707,34 +714,14 @@ function Paint:finish(item, h)
   self.boxes[item.id].h = h
 end
 
---- Text ops for the lines of text `name`; returns the lines.
-function Paint:text_ops(ops, name, role, bold, color)
-  local lines = self:lines(name)
-  for _, l in ipairs(lines) do
-    ops[#ops + 1] = { op = "text", text = l.text, x = l.x, y = l.y, role = role, bold = bold, color = color }
-  end
-  return lines
-end
-
---- A pencil underdrawing that holds a place for a part still being written
---- (one to three wavy lines, and around a tall place a loose outline).
+--- Holds the place of a part still being written (env.whole): an item
+--- with the part's box that draws nothing, marked `placeholder = true`.
+--- Items are in reading order, so the first placeholder is where the next
+--- text goes; a host may show its waiting dots there (eink.canvas.spinner
+--- next_spot, dots). `key` is unused: a placeholder has no ink to seed.
 function Paint:placeholder(id, x, y, w, h, key)
-  local ops = {}
-  local rnd = hand.rng(D.seed(key, "slot"))
-  local l = self.env.line_height("prose", self.st.hand)
-  local tall = h > 3 * l
-  local inset = tall and self.sp.s or 0
-  if tall then
-    local pts = hand.sketch(x, y, w, h, T.radius.s, T.style("frame"), D.seed(key, "slot"))[1]
-    ops[#ops + 1] = { op = "stroke", pts = pts, pen = T.pen.fine, color = "grey" }
-  end
-  local rows = max(1, min(3, floor((h - 2 * inset) / l)))
-  for r = 1, rows do
-    local len = (w - 2 * inset) * (0.35 + 0.45 * rnd())
-    ops[#ops + 1] = { op = "stroke", pts = hand.wave(x + inset, y + inset + (r - 0.5) * l, len, l * 0.1,
-      D.seed(key, "wave", r)), pen = T.pen.fine, color = "grey" }
-  end
-  self:add({ id = id }, x, y, w, h, ops)
+  local item = self:add({ id = id }, x, y, w, h, {})
+  item.placeholder = true
   return h
 end
 

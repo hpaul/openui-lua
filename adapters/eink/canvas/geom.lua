@@ -46,10 +46,16 @@ Pure Lua 5.1 / LuaJIT / 5.4+: no globals, no host calls. Bad numbers (nil, NaN,
 inf, strings) give nil or a safe default; nothing here raises.
 ]]
 
+local js = require("openui.js")
+
 local G = {}
 
 local floor, ceil, min, max = math.floor, math.ceil, math.min, math.max
 local sin, cos, pi = math.sin, math.cos, math.pi
+
+--- px: the panel driver widens every refresh rect to this grid (the MTK
+--- driver, plan §5.3); refreshes and things that are refreshed often sit on it.
+G.GRID = 16
 
 --- Pad, in canvas units, around the bounds of a tilted card's paint rect: the
 --- one-pixel reach of bilinear sampling, turned (at most sqrt(2)), rounded up.
@@ -63,9 +69,9 @@ G.ROT_EPS = 1e-6
 --- with room for sizes).
 G.MAX_COORD = 1e8
 
---- A finite number, or nil.
+--- A finite number no larger than MAX_COORD, or nil.
 local function num(v)
-  if type(v) ~= "number" or v ~= v or v == math.huge or v == -math.huge then return nil end
+  if not js.is_finite(v) then return nil end
   if v > G.MAX_COORD or v < -G.MAX_COORD then return nil end
   return v
 end
@@ -94,6 +100,17 @@ end
 function G.union(a, b)
   if G.empty(a) then return G.copy(b) end
   if G.empty(b) then return G.copy(a) end
+  local x0, y0 = min(a.x, b.x), min(a.y, b.y)
+  local x1, y1 = max(a.x + a.w, b.x + b.w), max(a.y + a.h, b.y + b.h)
+  return { x = x0, y = y0, w = x1 - x0, h = y1 - y0 }
+end
+
+--- The smallest rect that holds a and b (either may be nil). Unlike
+--- G.union it keeps rects of no width or height (the box of a straight
+--- vertical stroke). A new table, or nil when both are nil.
+function G.hull(a, b)
+  if not a then return G.copy(b) end
+  if not b then return G.copy(a) end
   local x0, y0 = min(a.x, b.x), min(a.y, b.y)
   local x1, y1 = max(a.x + a.w, b.x + b.w), max(a.y + a.h, b.y + b.h)
   return { x = x0, y = y0, w = x1 - x0, h = y1 - y0 }
@@ -135,12 +152,11 @@ function G.outward(r)
   return { x = x0, y = y0, w = x1 - x0, h = y1 - y0 }
 end
 
---- Edges rounded outward to multiples of `grid` (the MTK driver widens every
---- refresh rect to 16 px, plan §5.3), then clipped to `bounds` when given.
---- Returns nil when nothing is left.
+--- Edges rounded outward to multiples of `grid` (default G.GRID), then
+--- clipped to `bounds` when given. Returns nil when nothing is left.
 function G.align(r, grid, bounds)
   if G.empty(r) then return nil end
-  grid = grid or 16
+  grid = grid or G.GRID
   local x0 = floor(r.x / grid) * grid
   local y0 = floor(r.y / grid) * grid
   local x1 = ceil((r.x + r.w) / grid) * grid

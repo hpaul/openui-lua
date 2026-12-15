@@ -2,9 +2,12 @@
 Just enough of KOReader for the host modules' pure parts, so their tests
 run under plain luajit and lua: a fake clock and scheduler (ui/time,
 ui/uimanager), a painter that measures text by its length (koreader.paint),
-a pen that only keeps ink (like hosts/koreader/pen.lua's ink API), and a
+a pen that only keeps ink (like hosts/koreader/pen.lua's ink API), a
 stream module that records what would go over the network
-(koreader.stream). Nothing draws.
+(koreader.stream), a silent logger, bitmaps that only remember their size
+(ffi/blitbuffer), and datastorage, ui/geometry and device stand-ins.
+Nothing draws. A suite that needs its own version of one of these sets
+package.preload[name] after install().
 
     local K = require("fake_koreader").install()   -- before requiring koreader.* modules
     K.advance(seconds)        -- runs the timers that come due, in order
@@ -66,6 +69,22 @@ end
 
 function K.install()
   K.reset()
+  package.preload["logger"] = function() return { info = function() end, dbg = function() end, warn = function() end } end
+  package.preload["ffi/blitbuffer"] = function()
+    local BB = { TYPE_BB8 = 8, COLOR_WHITE = 0xFF, COLOR_BLACK = 0, COLOR_GRAY = 0x80 }
+    function BB.new(w, h, t)
+      return { w = w, h = h, t = t, getWidth = function(s) return s.w end, getHeight = function(s) return s.h end,
+        fill = function() end, paintRect = function() end, blitFrom = function() end,
+        free = function(s) s.freed = true end }
+    end
+    return BB
+  end
+  package.preload["datastorage"] = function() return { getDataDir = function() return "/tmp" end } end
+  package.preload["ui/geometry"] = function() return { new = function(_, t) return t end } end
+  package.preload["device"] = function()
+    return { screen = { DEVICE_ROTATED_UPRIGHT = 0, getTouchRotation = function() return 0 end,
+      bb = { paintRect = function() end } } }
+  end
   package.preload["ui/time"] = function()
     return {
       monotonic = function() return K.t end,
@@ -88,6 +107,16 @@ function K.install()
   end
   package.preload["koreader.paint"] = function()
     local P = { scale = 1 }
+    local function finish(old, ok, ...)
+      P.scale = old
+      if not ok then error((...), 0) end
+      return ...
+    end
+    function P.with_scale(scale, fn, ...)
+      local old = P.scale
+      P.scale = scale
+      return finish(old, pcall(fn, ...))
+    end
     function P.text_width(t, role) return text_width(t, role) end
     function P.line_height(role) return line_height(role) end
     function P.can_image() return false end
@@ -97,6 +126,9 @@ function K.install()
     end
     function P.draw() end
     function P.stroke() end
+    function P.strokes(bb, ox, oy, polylines, pen)
+      for _, pts in ipairs(polylines) do P.stroke(bb, ox, oy, pts, pen) end
+    end
     function P.text() end
     return P
   end

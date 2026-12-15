@@ -20,8 +20,8 @@ The tablet keeps a **document**, like a paper notebook:
 
 ## Start and check
 
-1. `tools/bridge/start.sh status` tells you if the bridge answers on port 8787.
-2. Not running: `tools/bridge/start.sh` starts it detached. Default reply source is `claude-code` (the user's Claude Code login from `CLAUDE_CONFIG_DIR`). Log: `.local/bridge.log`. Ask before restarting a running bridge: other sessions share it.
+1. `bridge/start.sh status` tells you if the bridge answers on port 8787.
+2. Not running: `bridge/start.sh` starts it detached. Default reply source is `claude-code` (the user's Claude Code login from `CLAUDE_CONFIG_DIR`). Log: `.local/bridge.log`. Ask before restarting a running bridge: other sessions share it.
 3. The MCP server `openui-tablet` (`http://localhost:8787/mcp`) is registered for this project. `/mcp` shows it.
 4. On the Kobo the user opens KOReader > Tools (wrench) > OpenUI demo. The example `remote` is the document.
 5. Call `state`. If it says "not connected": the demo is closed, the Kobo sleeps, or Wi-Fi is off after sleep (KOReader's "Restore Wi-Fi connection on resume" is on). Ask the user to wake it or open the demo.
@@ -78,7 +78,7 @@ reply = Callout("info", "Answer", "Fish today.")
 
 ## Answer style
 
-Build the answer from components the user can act on with the pen, not from paragraphs: a Table or a chart (BarChart and others) to compare; RadioGroup or CheckBoxGroup in a short Form with one Send button for a choice; ListBlock for a few items; Steps for steps; TagBlock for keywords; a short Form to ask back. Text only as short labels or one short sentence. Answer the question first. Plain, easy English (the user is not a native speaker). No filler. At most 3 list items or table rows unless asked, at most 2 follow-ups. Refer to the user's words briefly when it helps, never restate the question. (Same rules as `tools/bridge/eink-note.txt` and the MCP server's instructions.)
+Build the answer from components the user can act on with the pen, not from paragraphs: a Table or a chart (BarChart and others) to compare; RadioGroup or CheckBoxGroup in a short Form with one Send button for a choice; ListBlock for a few items; Steps for steps; TagBlock for keywords; a short Form to ask back. Text only as short labels or one short sentence. Answer the question first. Plain, easy English (the user is not a native speaker). No filler. At most 3 list items or table rows unless asked, at most 2 follow-ups. Refer to the user's words briefly when it helps, never restate the question. (Same rules as `bridge/eink-note.txt` and the MCP server's instructions.)
 
 ## Write pages for paper
 
@@ -145,7 +145,7 @@ Event names in the log: `connect`, `page`, `edit` (an edit was queued), `edited`
 ## Install a new version on the Kobo
 
 ```sh
-tools/kobo/install.sh --ssh 192.168.1.174
+node bridge/src/cli.ts install --ssh 192.168.1.174
 ```
 
 - Key `~/.ssh/kobo_ed25519`, port 2222 (`KOBO_SSH_KEY`, `KOBO_SSH_PORT`). KOReader's SSH server starts by itself.
@@ -155,7 +155,7 @@ tools/kobo/install.sh --ssh 192.168.1.174
 ## Tests
 
 - `luajit tests/<suite>.lua` and `lua tests/<suite>.lua`. Suites: `conformance`, `interactions`, `unit`, `changesets`, `stream_split`, `eink`, `bridge_stream` (121 tests), `pen` (172), `doc` (152), `paper` (69).
-- `cd tools/bridge && npm test && npm run typecheck` (81 tests).
+- `npm test && npm run typecheck` at the repository root.
 
 ## Working with this user
 

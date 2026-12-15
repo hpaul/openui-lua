@@ -11,24 +11,22 @@
 --   * when an item's box has the same size in both, every stroke, moved to
 --     the box's corner, has the same points (within a pixel: Clay's boxes
 --     are snapped to whole pixels);
---   * a pencil placeholder of another height may draw another number of
---     waves and no outline (as a hatch draws lines by its size), but it is
---     still there;
+--   * a placeholder (a part still being written, env.whole) is still there,
+--     but the Clay layout draws nothing for it (it is an item with no ops,
+--     `placeholder = true`: the host shows waiting dots at the first one),
+--     where v1 draws a pencil underdrawing of wavy lines;
 --   * per item, the same words in the same order, each with the same role,
 --     boldness and colour (line breaks may differ).
--- So no frame, tick, underline or placeholder can get lost. Every example page
+-- So no frame, tick, underline or placeholder can get lost. One difference
+-- is meant: v1 drew every fold open (see without_folds). Every example page
 -- is checked at two scales, with every Tabs and Carousel on its second page,
 -- and streamed in pieces (env.whole).
 --
 -- Usage: luajit tests/eink_look.lua   or   lua tests/eink_look.lua
 -- LOOK_VERBOSE=1 prints every difference, not only the first per page.
 
-local function script_dir()
-  local src = debug.getinfo(1, "S").source
-  local path = src:sub(1, 1) == "@" and src:sub(2) or src
-  return path:match("^(.*)/[^/]*$") or "."
-end
-local TESTS = script_dir()
+local L = dofile((debug.getinfo(1, "S").source:match("^@(.*)/[^/]*$") or ".") .. "/lib.lua")
+local TESTS = L.TESTS
 package.path = TESTS .. "/?.lua;" .. TESTS .. "/../adapters/?.lua;" .. package.path
 
 local harness = require("harness")
@@ -39,16 +37,9 @@ local v1 = require("eink.layout_v1")
 local v2 = require("eink.layout")
 local clay = require("eink.clay")
 
-local pass, fail = 0, 0
+local S = L.suite("eink_look")
+local ok = S.ok
 local verbose = os.getenv("LOOK_VERBOSE") == "1"
-local function ok(name, cond, detail)
-  if cond then
-    pass = pass + 1
-  else
-    fail = fail + 1
-    print("FAIL " .. name .. (detail and (": " .. detail) or ""))
-  end
-end
 
 if not clay.available() then
   print("eink_look: the Clay module is not built for " .. _VERSION .. " (tools/clay/build.sh mac); skipped")
@@ -120,7 +111,7 @@ local function marks(item)
   return out
 end
 
---- A pencil placeholder: an item whose every op is a grey stroke.
+--- A v1 pencil placeholder: an item whose every op is a grey stroke.
 local function placeholder(item)
   if #item.ops == 0 then return false end
   for _, op in ipairs(item.ops) do
@@ -128,6 +119,9 @@ local function placeholder(item)
   end
   return true
 end
+
+--- A placeholder of the Clay layout: marked, and drawing nothing.
+local function empty_placeholder(item) return item.placeholder == true and #item.ops == 0 end
 
 local function sig_text(sig) return table.concat({ sig[1], tostring(sig[2]), sig[3], tostring(sig[4]), sig[5], sig[6], sig[7] }, ":") end
 
@@ -166,12 +160,11 @@ local function compare(a, b)
       end
       local ma, mb = marks(x), marks(y)
       local same_size = x.w == y.w and x.h == y.h
-      if not same_size and placeholder(x) and placeholder(y) then
-        -- A pencil placeholder draws one to three waves, and an outline
-        -- when tall, by its height (as a hatch draws lines by its size).
-        if #ma == 0 or #mb == 0 then
-          diff("item " .. id .. " placeholder marks differ")
-        end
+      if placeholder(x) ~= empty_placeholder(y) then
+        diff("item " .. id .. (placeholder(x) and " placeholder is drawn" or " is a placeholder") .. " in one layout only")
+      end
+      if placeholder(x) and empty_placeholder(y) then
+        -- v1's wavy lines stand for the Clay layout's placeholder, which draws nothing.
         ma, mb = {}, {}
       end
       if #ma ~= #mb then
@@ -219,9 +212,64 @@ local function compare(a, b)
   return diffs
 end
 
+--- Folds (user, 15 Dec): v1 drew every Accordion and SectionBlock open; the
+--- Clay layout draws a closed item's title only and adds each title row's
+--- "fold:<key>:<i>" tap. So the parts inside a closed item are left out of
+--- v1's items, and the fold taps out of the Clay layout's; everything else
+--- is compared as before, but a closed item's chevron points the other way
+--- (its title words are still compared).
+local function without_folds(root, a, b)
+  local closed, tap, shut = {}, {}, {}
+  for _, it in ipairs(b.items) do
+    if tostring(it.id):match("^fold:") then tap[it.id] = it end
+  end
+  local function under(n)
+    for _, ch in ipairs(n.children or {}) do
+      closed[tostring(ch.id)] = true
+      under(ch)
+    end
+  end
+  local function walk(n)
+    if (n.type == "Accordion" or n.type == "SectionBlock") and n.statement then
+      local k = 0
+      for _, sec in ipairs(n.children) do
+        if sec.type == "AccordionItem" or sec.type == "SectionItem" then
+          k = k + 1
+          local t = tap["fold:" .. n.statement .. ":" .. k]
+          if t and t.page ~= 0 then
+            shut[tostring(sec.id)] = true
+            under(sec)
+          end
+        end
+      end
+    end
+    for _, ch in ipairs(n.children or {}) do walk(ch) end
+  end
+  if root then walk(root) end
+  local function words_only(it)
+    if not shut[tostring(it.id)] then return it end
+    local c = {}
+    for k, v in pairs(it) do c[k] = v end
+    c.ops = {}
+    for _, op in ipairs(it.ops) do
+      if op.op == "text" then c.ops[#c.ops + 1] = op end
+    end
+    return c
+  end
+  local ka, kb = {}, {}
+  for _, it in ipairs(a.items) do
+    if not closed[tostring(it.id)] then ka[#ka + 1] = words_only(it) end
+  end
+  for _, it in ipairs(b.items) do
+    if not tap[it.id] then kb[#kb + 1] = words_only(it) end
+  end
+  a.items, b.items = ka, kb
+end
+
 local function check(label, root, env)
   local a = v1.build(root, env)
   local b = v2.build(root, env)
+  without_folds(root, a, b)
   local diffs = compare(a, b)
   if b.error then diffs[#diffs + 1] = "error card: " .. b.error end
   local detail
@@ -265,6 +313,7 @@ for _, ex in ipairs(EXAMPLES) do
     ss:push(text:sub(i, i + PIECE - 1))
     local a = v1.build(ss:root(), env)
     local b = v2.build(ss:root(), env)
+    without_folds(ss:root(), a, b)
     local d = compare(a, b)
     if b.error then d[#d + 1] = "error card: " .. b.error end
     n = n + 1
@@ -323,5 +372,4 @@ do
   end
 end
 
-print(string.format("eink_look: %d passed, %d failed  (%s)", pass, fail, _VERSION .. (jit and (" / " .. jit.version) or "")))
-if fail > 0 then os.exit(1) end
+S.done()

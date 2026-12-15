@@ -5,18 +5,15 @@
 // Two sources, one line per event, local times, in time order:
 //   kobo    KOReader's log on the Kobo (crash.log, lines "openui ...:"),
 //           followed over SSH with tail -F (read only);
-//   bridge  the bridge's event log, .local/kobo-events.jsonl (tools/bridge).
+//   bridge  the bridge's event log, .local/kobo-events.jsonl (bridge/).
 // Lines are held for HOLD_MS so the two sources come out in order (the
 // Kobo's tail looks once a second). When an answer is complete, the
 // components it shows are read from its card file on the Kobo.
 
 import { spawn, type ChildProcess } from "node:child_process";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
-import { kobo, koboRun, KOREADER, RECONNECT_HINT } from "./ssh.mts";
+import { join } from "node:path";
+import { fail, kobo, koboRun, KOREADER, RECONNECT_HINT, RECONNECT_S, REPO } from "./ssh.mts";
 
-const HERE = dirname(fileURLToPath(import.meta.url));
-const REPO = resolve(HERE, "../../..");
 const EVENTS = join(REPO, ".local/kobo-events.jsonl");
 const HOLD_MS = 1200;
 
@@ -40,10 +37,8 @@ function parseArgs(argv: string[]): Options {
     else if (a === "-h" || a === "--help") {
       process.stdout.write(`${USAGE}\n`);
       process.exit(0);
-    } else if (a.startsWith("-")) {
-      process.stderr.write(`unknown option ${a}\n${USAGE}\n`);
-      process.exit(2);
-    } else o.host = a;
+    } else if (a.startsWith("-")) fail(`unknown option ${a}\n${USAGE}`);
+    else o.host = a;
   }
   if (!(o.last >= 0)) o.last = 0;
   return o;
@@ -99,7 +94,7 @@ let koboTz = 0; // ms to subtract from "local fields read as UTC" to get Unix ti
 let koboSkew = 0; // Kobo clock minus this Mac's clock, ms (0 when under 2 s)
 
 async function koboClock(host: string): Promise<boolean> {
-  const r = await koboRun(host, `date +%s; date '+%Y %m %d %H %M %S'`, 8000);
+  const r = await koboRun(host, `date +%s; date '+%Y %m %d %H %M %S'`);
   const [epoch, fields] = r.out.trim().split("\n");
   const f = (fields ?? "").split(" ").map(Number);
   if (r.code !== 0 || !epoch || f.length !== 6) return false;
@@ -242,7 +237,6 @@ async function describeAnswer(id: string): Promise<void> {
   const r = await koboRun(
     opts.host,
     `f=$(grep -l '"id":"${id}"' ${KOREADER}/openui-canvas/p*.json ${KOREADER}/openui-doc/p*.json 2>/dev/null | head -1); [ -n "$f" ] && cat "$f"`,
-    8000,
   );
   asking.delete(id);
   if (r.code !== 0) return;
@@ -274,9 +268,9 @@ async function followKobo(first: boolean): Promise<void> {
   if (!(await koboClock(opts.host))) {
     if (!koboLost) {
       koboLost = true;
-      emit(Date.now(), "watch", `cannot reach the Kobo at ${opts.host}; retrying every 5 s. ${RECONNECT_HINT}`, "error");
+      emit(Date.now(), "watch", `cannot reach the Kobo at ${opts.host}; retrying every ${RECONNECT_S} s. ${RECONNECT_HINT}`, "error");
     }
-    setTimeout(() => void followKobo(false), 5000);
+    setTimeout(() => void followKobo(false), RECONNECT_S * 1000);
     return;
   }
   if (koboLost) emit(Date.now(), "watch", "the Kobo answers again", "minor");
@@ -288,8 +282,8 @@ async function followKobo(first: boolean): Promise<void> {
     koboTail = undefined;
     if (closing) return;
     koboLost = true;
-    emit(Date.now(), "watch", `lost the Kobo's log; retrying every 5 s. ${RECONNECT_HINT}`, "error");
-    setTimeout(() => void followKobo(false), 5000);
+    emit(Date.now(), "watch", `lost the Kobo's log; retrying every ${RECONNECT_S} s. ${RECONNECT_HINT}`, "error");
+    setTimeout(() => void followKobo(false), RECONNECT_S * 1000);
   });
 }
 

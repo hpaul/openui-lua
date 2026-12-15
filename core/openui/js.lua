@@ -121,6 +121,8 @@ function js.is_element(v) return type(v) == "table" and getmetatable(v) == ELEME
 function js.is_plan(v) return type(v) == "table" and getmetatable(v) == PLAN end
 function js.is_binding(v) return type(v) == "table" and getmetatable(v) == BINDING end
 function js.is_null(v) return v == nil or v == null end
+--- Whether v is a finite number (JavaScript's Number.isFinite).
+function js.is_finite(v) return type(v) == "number" and v == v and v ~= huge and v ~= -huge end
 
 --- JavaScript `typeof`, with arrays and all instances as "object".
 function js.typeof(v)

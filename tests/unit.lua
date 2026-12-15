@@ -4,26 +4,15 @@
 --
 -- Usage: luajit tests/unit.lua   or   lua tests/unit.lua
 
-local function script_dir()
-  local src = debug.getinfo(1, "S").source
-  local path = src:sub(1, 1) == "@" and src:sub(2) or src
-  return path:match("^(.*)/[^/]*$") or "."
-end
-package.path = script_dir() .. "/?.lua;" .. package.path
+local L = dofile((debug.getinfo(1, "S").source:match("^@(.*)/[^/]*$") or ".") .. "/lib.lua")
+package.path = L.TESTS .. "/?.lua;" .. package.path
 
 local harness = require("harness")
 local openui = harness.openui
 local js, json = openui.js, openui.json
 
-local pass, fail = 0, 0
-local function ok(name, cond, detail)
-  if cond then
-    pass = pass + 1
-  else
-    fail = fail + 1
-    print("FAIL " .. name .. (detail and (": " .. detail) or ""))
-  end
-end
+local S = L.suite("unit")
+local ok = S.ok
 
 local function record(text)
   local rec = harness.canonical(openui.parse(text, harness.lib))
@@ -152,5 +141,11 @@ do
   ok("deep nesting reports x-limit-exceeded", limited)
 end
 
-print(string.format("unit: %d passed, %d failed, runtime %s", pass, fail, jit and jit.version or _VERSION))
-if fail > 0 then os.exit(1) end
+do -- js.is_finite: JavaScript's Number.isFinite
+  ok("is_finite: numbers", js.is_finite(0) and js.is_finite(-1.5) and js.is_finite(1e308))
+  ok("is_finite: not NaN or infinity", not js.is_finite(0 / 0) and not js.is_finite(1 / 0) and not js.is_finite(-1 / 0))
+  ok("is_finite: not other types", not js.is_finite("1") and not js.is_finite(nil) and not js.is_finite(true)
+    and not js.is_finite({}))
+end
+
+S.done()

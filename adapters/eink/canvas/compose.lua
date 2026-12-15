@@ -24,13 +24,13 @@ eink.canvas.camera: { x, y, scale, w, h, ox, oy }.
 Pure Lua: no globals, no host calls; bad cameras give `full`.
 ]]
 
+local js = require("openui.js")
+
 local X = {}
 
 local floor, abs = math.floor, math.abs
 
-local function finite(v)
-  return type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge
-end
+local finite = js.is_finite
 
 local function good(cam)
   return type(cam) == "table" and finite(cam.x) and finite(cam.y) and finite(cam.scale) and cam.scale > 0

@@ -6,7 +6,7 @@
 --
 -- Usage: luajit tests/canvas_store.lua   or   lua tests/canvas_store.lua
 
-local L = dofile((debug.getinfo(1, "S").source:match("^@(.*)/[^/]*$") or ".") .. "/canvas_lib.lua")
+local L = dofile((debug.getinfo(1, "S").source:match("^@(.*)/[^/]*$") or ".") .. "/lib.lua")
 package.path = L.ROOT .. "/hosts/?.lua;" .. package.path
 
 local doc = require("koreader.doc")

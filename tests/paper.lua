@@ -6,12 +6,8 @@
 --
 -- Usage: luajit tests/paper.lua   or   lua tests/paper.lua
 
-local function script_dir()
-  local src = debug.getinfo(1, "S").source
-  local path = src:sub(1, 1) == "@" and src:sub(2) or src
-  return path:match("^(.*)/[^/]*$") or "."
-end
-local TESTS = script_dir()
+local L = dofile((debug.getinfo(1, "S").source:match("^@(.*)/[^/]*$") or ".") .. "/lib.lua")
+local TESTS = L.TESTS
 package.path = TESTS .. "/?.lua;" .. TESTS .. "/../adapters/?.lua;" .. TESTS .. "/../hosts/?.lua;" .. package.path
 
 local harness = require("harness")
@@ -22,15 +18,8 @@ local layout = require("eink.layout")
 
 local CHAT = assert(openui.library(harness.read(harness.ROOT .. "/examples/library/openui-chat.json")))
 
-local pass, fail = 0, 0
-local function ok(name, cond, detail)
-  if cond then
-    pass = pass + 1
-  else
-    fail = fail + 1
-    print("FAIL " .. name .. (detail and (": " .. tostring(detail)) or ""))
-  end
-end
+local S = L.suite("paper")
+local ok = S.ok
 
 --- Parses `text` whole with the chat library; returns the error count and the first error.
 local function errors_of(text)
@@ -119,12 +108,59 @@ do
   ok("auto: writing while the answer is drawn waits", d:wrote() == nil and d:step(3, 2.9, true) == nil)
   ok("auto: and is asked about once the answer is drawn", d:step(5, 2.9, false) == "ask")
 
+  -- A press sent the page with its writing (Kobo log, 14 Dec: the same card
+  -- was asked about again 4 s after its Send): that writing is not asked
+  -- about by itself; newer writing is.
+  local p = paper.auto{ pause = 1.5, sign = 0.3 }
+  p:wrote()
+  p:covered()
+  ok("auto: writing a press sent is not pending", not p:pending() and not p:active())
+  ok("auto: and not asked about once the press's answer started", p:step(10, 0, false) == nil)
+  p:wrote()
+  ok("auto: writing after the press is asked about", p:step(20, 15, false) == "ask")
+
   -- The pen down (busy) holds the ask even when no frame time is known.
   local b = paper.auto{}
   b:wrote()
   ok("auto: pen down holds the ask", b:step(100, nil, true) == nil)
   ok("auto: defaults are AUTO_ASK_PAUSE 1.5 s and the sign 0.3 s", b.pause == 1.5 and b.sign_after == 0.3)
   ok("auto: no frame time at all counts as the pen gone", b:step(100, nil, false) == "ask")
+end
+
+do -- Answer when I underline (trigger "underline"): pauses never ask, an underline asks at once.
+  local u = paper.auto{ pause = 1.5, sign = 0.3, trigger = "underline" }
+  ok("underline: the trigger is kept", u.trigger == "underline")
+  u:wrote()
+  ok("underline: writing alone is not pending", not u:pending() and not u:active())
+  local act, sign = u:step(100, 0, false)
+  ok("underline: a long pause never asks, and shows no sign", act == nil and sign == false)
+  u:wrote(true)
+  ok("underline: an underline makes the writing pending", u:pending() and u:active())
+  ok("underline: no ask while the pen is down", u:step(100.05, 100, true) == nil)
+  act, sign = u:step(100.1, 100.09, false)
+  ok("underline: asks at once once the pen is up, without the pause", act == "ask" and sign == true)
+  ok("underline: asks once", u:step(100.2, 100.09, false) == nil)
+  ok("underline: more writing before the answer does not cancel it", u:wrote() == nil and u.asking ~= nil)
+  ok("underline: a new underline before the answer cancels it", u:wrote(true) == "cancel")
+  ok("underline: and asks again at once, with the newer writing", u:step(101, 100.99, false) == "ask")
+  u:started()
+  ok("underline: writing while the answer is drawn waits", u:wrote() == nil and u:step(102, 101, true) == nil)
+  ok("underline: and is not asked about after it without an underline",
+    u:step(110, 101, false) == nil and not u:active())
+  u:wrote(true)
+  ok("underline: an underline after the answer asks", u:step(111, 110.95, false) == "ask")
+  u:failed()
+  ok("underline: a failed ask is not repeated by itself", u:step(120, 111, false) == nil and not u:active())
+  local q = paper.auto{ trigger = "underline" }
+  q:wrote(true)
+  q:covered()
+  ok("underline: writing a press sent is not asked about again", not q:pending() and q:step(5, 0, false) == nil)
+  local pz = paper.auto{ pause = 1.5, sign = 0.3, trigger = "pause" }
+  pz:wrote(true)
+  ok("pause: an underline waits for the pause like any writing",
+    pz:step(1, 0.5, false) == nil and pz:step(2.1, 0.5, false) == "ask")
+  ok("auto: without a trigger, or an unknown one, it is the pause (as before)",
+    paper.auto{}.trigger == "pause" and paper.auto{ trigger = "x" }.trigger == "pause")
 end
 
 -- ---------------------------------------------------------------------------
@@ -315,5 +351,4 @@ do
   ok("split: the first page is shorter than the whole page", k == 4 and fl.bottom < whole.bottom, k)
 end
 
-print(string.format("paper: %d passed, %d failed  (%s)", pass, fail, _VERSION .. (jit and (" / " .. jit.version) or "")))
-if fail > 0 then os.exit(1) end
+S.done()

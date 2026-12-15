@@ -1,6 +1,6 @@
 --[[
 The paper app end to end, on a 1264x1680 screen with an empty document
-and a bridge whose Claude is tools/bridge/test/fake-claude.ts answering
+and a bridge whose Claude is bridge/test/fake-claude.ts answering
 with paper-answer.txt (an edit). Run it with scenario.sh paper.
 
 An agent's page that does not fit (the café lesson: split onto 2 pages),
@@ -11,15 +11,12 @@ press on Claude's answer (an ask), a long page split twice, a swipe back,
 and a new document (hold the cross, Yes). Then the app closes.
 ]]
 local here = debug.getinfo(1, "S").source:match("^@(.*)/[^/]*$") or "."
+local H = dofile(here .. "/lib/steps.lua")
 local repo = here .. "/../../.."
-local show = "cd '" .. repo .. "/tools/bridge' && MCP_URL=" .. (os.getenv("OPENUI_BRIDGE_URL") or "http://127.0.0.1:8787")
+local show = "cd '" .. repo .. "/bridge' && MCP_URL=" .. (os.getenv("OPENUI_BRIDGE_URL") or "http://127.0.0.1:8787")
   .. "/mcp node test/e2e-client.ts show "
-local function zigzag(x, y, w, h, n)
-  local c = {}
-  for i = 0, n do c[#c + 1] = { x + w * i / n, (i % 2 == 0) and y or (y + h) } end
-  return c
-end
-local NEXT, CROSS = { 1014, 77 }, { 1174, 90 }
+local zigzag = H.zigzag
+local NEXT, CROSS = H.NEXT, { 1174, 90 }
 return {
   { t = 3, shot = "01-empty" },
   { t = 4, sh = show .. "'" .. repo .. "/tests/fixtures/pages/cafe/1-try.oui'" },

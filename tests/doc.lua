@@ -5,32 +5,21 @@
 --
 -- Usage: luajit tests/doc.lua   or   lua tests/doc.lua
 
-local function script_dir()
-  local src = debug.getinfo(1, "S").source
-  local path = src:sub(1, 1) == "@" and src:sub(2) or src
-  return path:match("^(.*)/[^/]*$") or "."
-end
-local TESTS = script_dir()
+local L = dofile((debug.getinfo(1, "S").source:match("^@(.*)/[^/]*$") or ".") .. "/lib.lua")
+local TESTS = L.TESTS
 package.path = TESTS .. "/?.lua;" .. TESTS .. "/../adapters/?.lua;" .. TESTS .. "/../hosts/?.lua;" .. package.path
 
 local harness = require("harness")
 local openui = harness.openui
 local js, json = openui.js, openui.json
 local doc = require("koreader.doc")
-local L = doc.LIMITS
+local LIM = doc.LIMITS
 
 local CHAT = assert(openui.library(harness.read(harness.ROOT .. "/examples/library/openui-chat.json")))
 local CAFE = harness.read(harness.ROOT .. "/tests/fixtures/pages/cafe/1-try.oui")
 
-local pass, fail = 0, 0
-local function ok(name, cond, detail)
-  if cond then
-    pass = pass + 1
-  else
-    fail = fail + 1
-    print("FAIL " .. name .. (detail and (": " .. tostring(detail)) or ""))
-  end
-end
+local S = L.suite("doc")
+local ok = S.ok
 
 --- A file system in memory, with switches to make it fail.
 local function memfs()
@@ -117,13 +106,13 @@ do
   ok("the latest Claude page", latest == p3 and at == 3)
   local odd = doc.add(d, { id = 7, kind = "poem" })
   ok("an odd spec still makes a page", odd.kind == "claude" and odd.id == "kobo-4")
-  ok("a page id over the limit is not used", doc.add(d, { id = string.rep("x", L.id + 1) }).id:match("^kobo%-") ~= nil)
+  ok("a page id over the limit is not used", doc.add(d, { id = string.rep("x", LIM.id + 1) }).id:match("^kobo%-") ~= nil)
 
   local full = doc.new("9")
-  for i = 1, L.pages do doc.add(full, { id = "p" .. i }) end
+  for i = 1, LIM.pages do doc.add(full, { id = "p" .. i }) end
   full.current = 5
   local _, dropped = doc.add(full, { id = "last" })
-  ok("past LIMITS.pages the oldest page goes", #full.pages == L.pages and dropped and dropped.id == "p1"
+  ok("past LIMITS.pages the oldest page goes", #full.pages == LIM.pages and dropped and dropped.id == "p1"
     and full.pages[1].id == "p2" and full.pages[#full.pages].id == "last")
   ok("the dropped page's file is removed at the next save", full.trash[1] == dropped.file)
   ok("the page on show stays the same page", full.current == 4)
@@ -153,8 +142,8 @@ do
   ok("max_strokes caps the strokes", #capped == 2)
   capped = doc.encode_strokes({ stroke(0, 0, 5), stroke(0, 0, 5) }, 10, 7)
   ok("the budget caps the points", #capped == 2 and select(2, capped[2]:gsub(" ", "")) == 1, capped[2])
-  local long = doc.encode_strokes({ stroke(0, 0, L.points + 50) }, 10, 1e9)
-  ok("one stroke keeps at most LIMITS.points", select(2, long[1]:gsub(" ", "")) == L.points - 1)
+  local long = doc.encode_strokes({ stroke(0, 0, LIM.points + 50) }, 10, 1e9)
+  ok("one stroke keeps at most LIMITS.points", select(2, long[1]:gsub(" ", "")) == LIM.points - 1)
   local junk = doc.decode_strokes({ "", "x,y,z", "1,2", "3,4,5 nonsense 6,7,8", 42, { "1,1,1" } }, 10, 100)
   ok("junk strings give no strokes, good points survive", #junk == 1 and #junk[1] == 2 and junk[1][2].x == 6)
   ok("decode of a non-list is empty", #doc.decode_strokes("1,2,3", 10, 100) == 0
@@ -174,7 +163,7 @@ do
   ok("the root's path is empty", doc.path_of(root) == "" and doc.node_at(root, "") == root)
   ok("a bad path is nil", doc.node_at(root, "x") == nil and doc.node_at(root, "1/99") == nil
     and doc.node_at(root, "1//2") == nil and doc.node_at(nil, "1") == nil and doc.node_at(root, 3) == nil)
-  ok("a path over the limit is nil", doc.node_at(root, string.rep("1/", L.path)) == nil)
+  ok("a path over the limit is nil", doc.node_at(root, string.rep("1/", LIM.path)) == nil)
   ok("a node outside a tree has no path", doc.path_of({ parent = { children = {} } }) == nil and doc.path_of(5) == nil)
 
   -- The same text streamed in small pieces gives the same paths.
@@ -227,18 +216,18 @@ do
 
   -- Limits on writing.
   page.ink = {}
-  for i = 1, L.strokes + 10 do page.ink[i] = stroke(i, i, 2) end
+  for i = 1, LIM.strokes + 10 do page.ink[i] = stroke(i, i, 2) end
   back = doc.decode_page(assert(doc.encode_page(page)))
-  ok("at most LIMITS.strokes free strokes are written", #back.ink == L.strokes)
+  ok("at most LIMITS.strokes free strokes are written", #back.ink == LIM.strokes)
   page.ink = {}
   for i = 1, 60 do page.ink[i] = stroke(i, i, 5000) end
   back = doc.decode_page(assert(doc.encode_page(page)))
   local points = 0
   for _, st in ipairs(back.ink) do points = points + #st end
   for _, f in pairs(back.fields) do for _, st in ipairs(f.strokes) do points = points + #st end end
-  ok("at most LIMITS.page_points points are written", points <= L.page_points, points)
+  ok("at most LIMITS.page_points points are written", points <= LIM.page_points, points)
   page.ink = {}
-  page.text = string.rep("x", L.text + 1)
+  page.text = string.rep("x", LIM.text + 1)
   ok("a text over the limit is not written", doc.encode_page(page) == nil)
   page.text = CAFE
 
@@ -250,11 +239,33 @@ do
   ok("answered is kept in the page file", back.answered == true)
   page.answered = nil
 
+  -- The page each Tabs or Carousel shows and the open item of each fold (user,
+  -- 15 Dec), by layout key: kept in the page file, so a reopened page shows them.
+  page.selected = { tabs = 2, acc = 0, ["sb.2"] = 1 }
+  back = doc.decode_page(assert(doc.encode_page(page)))
+  ok("the pages and folds shown come back", back.selected and back.selected.tabs == 2 and back.selected.acc == 0
+    and back.selected["sb.2"] == 1)
+  page.selected = { good = 1, half = 1.5, neg = -1, word = "two", [7] = 1, [string.rep("k", LIM.name + 1)] = 1 }
+  back = doc.decode_page(assert(doc.encode_page(page)))
+  local n = 0
+  for _ in pairs(back.selected or {}) do n = n + 1 end
+  ok("only whole numbers from 0 under short string keys are kept", n == 1 and back.selected.good == 1, n)
+  page.selected = {}
+  for i = 1, LIM.selected + 10 do page.selected["k" .. i] = 1 end
+  back = doc.decode_page(assert(doc.encode_page(page)))
+  n = 0
+  for _ in pairs(back.selected or {}) do n = n + 1 end
+  ok("at most LIMITS.selected are kept", n == LIM.selected, n)
+  page.selected = {}
+  back = doc.decode_page(assert(doc.encode_page(page)))
+  ok("none shown: nothing written", back.selected == nil and not assert(doc.encode_page(page)):find("selected"))
+  page.selected = nil
+
   -- Files that are cut short or wrong.
   ok("no file is no page", doc.decode_page(nil) == nil)
   ok("half a file is no page", doc.decode_page(text:sub(1, math.floor(#text / 2))) == nil)
   ok("an array is no page", doc.decode_page("[1,2]") == nil)
-  ok("a file over the limit is no page", doc.decode_page(string.rep(" ", L.page_bytes + 1) .. "{}") == nil)
+  ok("a file over the limit is no page", doc.decode_page(string.rep(" ", LIM.page_bytes + 1) .. "{}") == nil)
   local wrong = doc.decode_page(json.encode({ id = 5, kind = "poem", text = 7, done = "yes", ink = "1,2,3",
     fields = { { path = 3, x = 1, y = 1 }, { path = "1", x = "a" }, { path = "2", x = 1, y = 2, ink = { "1,2,3" } },
       { path = "2", x = 9, y = 9, ink = { "4,5,6" } } },
@@ -280,7 +291,7 @@ do
   local function index(t) return doc.decode_index(json.encode(t)) end
   ok("an index without an epoch is refused", index({ pages = {} }) == nil)
   ok("an index that is not JSON is refused", doc.decode_index("{\"epoch\":") == nil and doc.decode_index(nil) == nil)
-  ok("an index over the limit is refused", doc.decode_index(string.rep(" ", L.index_bytes + 1)) == nil)
+  ok("an index over the limit is refused", doc.decode_index(string.rep(" ", LIM.index_bytes + 1)) == nil)
   local odd = index({ epoch = "1", seq = 1, current = 99, pages = {
     { id = "a", kind = "claude", file = "../../etc/passwd" },
     { id = "b", kind = "claude", file = "p1-0001.json" },
@@ -359,7 +370,7 @@ do
 
   -- Dropped pages lose their files.
   local d3 = doc.new("3")
-  for i = 1, L.pages do doc.add(d3, { id = "q" .. i }) end
+  for i = 1, LIM.pages do doc.add(d3, { id = "q" .. i }) end
   doc.save(d3, dir, fs)
   local first_file = d3.pages[1].file
   doc.add(d3, { id = "one more" })
@@ -433,7 +444,7 @@ do
   local back = assert(doc.decode_index(assert(doc.encode_index(d))))
   ok("the answer mark and the reset token come back from the index", back.pages[1].answer == true
     and back.pages[2].answer == nil and back.pages[3].answer == nil and back.reset == "boot-n2")
-  local odd = doc.decode_index(json.encode({ epoch = "1", reset = string.rep("x", L.id + 1), pages = {
+  local odd = doc.decode_index(json.encode({ epoch = "1", reset = string.rep("x", LIM.id + 1), pages = {
     { id = "a", kind = "claude", file = "p1-0001.json", answer = "yes" },
     { id = "b", kind = "blank", file = "p1-0002.json", answer = true } } }))
   ok("a bad reset token or answer mark is left out", odd.reset == "" and odd.pages[1].answer == nil
@@ -638,5 +649,34 @@ do
   ok("add after: an index past the end adds at the end", d.pages[#d.pages] == e)
 end
 
-print(string.format("doc: %d passed, %d failed  (%s)", pass, fail, _VERSION .. (jit and (" / " .. jit.version) or "")))
-if fail > 0 then os.exit(1) end
+do -- what the paper app and the canvas share: claude_page, removed_list, memory_fs, read_file
+  local blank = { kind = "blank" }
+  ok("claude_page: a blank page an answer wrote on is Claude's answer page",
+    doc.claude_page(blank, "answer") == true and blank.kind == "claude" and blank.answer == true)
+  local edited = { kind = "blank" }
+  ok("claude_page: an agent's edit makes it Claude's page, no answer",
+    doc.claude_page(edited, "edit") == true and edited.kind == "claude" and edited.answer == nil)
+  local claude = { kind = "claude", answer = true }
+  ok("claude_page: any other page stays as it is", doc.claude_page(claude, "edit") == false
+    and claude.kind == "claude" and claude.answer == true)
+  local list = doc.removed_list({ removed = { { path = "1/2", name = "b", type = "Button", note = "x" } } })
+  ok("removed_list: path, name and type of each part, as a JSON array", js.is_array(list) and #list == 1
+    and list[1].path == "1/2" and list[1].name == "b" and list[1].type == "Button" and list[1].note == nil)
+  ok("removed_list: none is an empty JSON array", js.is_array(doc.removed_list({ removed = {} }))
+    and json.encode(doc.removed_list({ removed = {} })) == "[]")
+  local fs = doc.memory_fs()
+  fs.write("/a", "x")
+  fs.rename("/a", "/b")
+  ok("memory_fs: keeps what is written, renames, lists nothing", fs.read("/a") == nil and fs.read("/b") == "x"
+    and fs.mkdir("/d") == true and #fs.list("/") == 0)
+  fs.remove("/b")
+  ok("memory_fs: removes", fs.read("/b") == nil)
+  ok("read_file: a missing file is nil, no message", select("#", doc.read_file(L.ROOT .. "/nowhere/x")) == 1
+    and doc.read_file(L.ROOT .. "/nowhere/x") == nil)
+  local text = doc.read_file(L.ROOT .. "/tests/layout_golden.txt")
+  ok("read_file: the whole file", type(text) == "string" and text:find("901158147", 1, true) ~= nil)
+  local none, why = doc.read_file(L.ROOT .. "/tests/layout_golden.txt", 10)
+  ok("read_file: larger than max is refused with why", none == nil and type(why) == "string" and why:find("too large", 1, true))
+end
+
+S.done()

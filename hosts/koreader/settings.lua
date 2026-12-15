@@ -6,7 +6,7 @@ development overrides the emulator uses.
     local settings = require("koreader.settings")
     local s = settings.new{
       store = G_reader_settings,          -- readSetting(key), saveSetting(key, v), delSetting(key)
-      plugin_dir = self.path,             -- where install.sh writes bridge-url.txt
+      plugin_dir = self.path,             -- where openui-kobo install writes bridge-url.txt
       getenv = os.getenv,                 -- optional (tests pass a table lookup)
       read = function(path) ... end,      -- optional: a file's text, or nil
     }
@@ -24,11 +24,18 @@ development overrides the emulator uses.
                            -- (OPENUI_CANVAS_CARDS, emulator scenarios)
     s:penTipHold()         -- true: the pen tip held still on a card selects it (D4)
     s:setPenTipHold(on)
+    s:answerWhen()         -- "underline" (default): an underline under new writing
+                           -- asks; "pause": the pen away AUTO_ASK_PAUSE s asks
+    s:setAnswerWhen(mode)
+    s:canvasOnStart()      -- true (default): the canvas opens when KOReader starts
+    s:setCanvasOnStart(on)
+    settings.open_on_start(launch, in_reader, on)
+                           -- whether to open the canvas now (see below)
 
 The bridge address, first found wins:
   1. OPENUI_BRIDGE_URL (the emulator, development),
   2. the setting openui_bridge_url (OpenUI settings > Bridge address),
-  3. bridge-url.txt in the plugin folder (written by tools/kobo/install.sh),
+  3. bridge-url.txt in the plugin folder (written by openui-kobo install),
      so a fresh install works without typing,
   4. DEFAULT_BRIDGE_URL, this machine (the emulator).
 
@@ -51,13 +58,31 @@ Pen tip long press (D4): the pen tip held still on a card selects and lifts
 it; the setting openui_pen_tip_hold (default on) turns it off;
 OPENUI_PEN_TIP_HOLD=0 for one emulator run.
 
+Answer when I (OpenUI settings > Answer when I): "underline" (the default)
+asks about new writing once the user underlines it (eink.pen underline);
+"pause" asks once the pen has been away a moment (koreader.paper auto), as
+before. The setting openui_answer_when; OPENUI_ANSWER_WHEN overrides it for
+one run. Auto-answer off asks about nothing by itself in either mode.
+
+Canvas on start: the setting openui_canvas_on_start (default on) opens the
+canvas when KOReader starts; OPENUI_CANVAS_ON_START=0 turns it off for one
+run (the emulator's reload patch opens its own app). open_on_start decides
+for the plugin (openui.koplugin/main.lua, at each plugin init): only the
+first plugin init of a KOReader launch counts (`launch`, a table the plugin
+keeps for the process, is marked), and only when that first UI is the file
+browser (`in_reader` false: KOReader opened a book directly, so no canvas
+then, nor later in that launch) and the setting is on.
+
 Pure: no KOReader module is required here, so tests run it with a fake store.
 ]]
 
 local M = {}
 
 M.KEYS = { bridge_url = "openui_bridge_url", auto_ask = "openui_auto_ask", canvas_settle = "openui_canvas_settle",
-  pen_tip_hold = "openui_pen_tip_hold" }
+  pen_tip_hold = "openui_pen_tip_hold", answer_when = "openui_answer_when",
+  canvas_on_start = "openui_canvas_on_start" }
+--- What asks about new writing by itself (see "Answer when I"); the first is the default.
+M.ANSWER_WHEN = { "underline", "pause" }
 M.SETTLES = { full = true, partial = true, ui = true }
 M.DEFAULT_BRIDGE_URL = "http://127.0.0.1:8787"
 --- Longest value accepted from the environment, a file or a setting (an address or a folder).
@@ -169,6 +194,37 @@ end
 
 function Settings:setPenTipHold(on)
   if on then self:set(M.KEYS.pen_tip_hold, nil) else self:set(M.KEYS.pen_tip_hold, false) end
+end
+
+function Settings:answerWhen()
+  local env = trim(self.getenv("OPENUI_ANSWER_WHEN"))
+  if env == "underline" or env == "pause" then return env end
+  local v = self:get(M.KEYS.answer_when)
+  if v == "pause" then return v end
+  return M.ANSWER_WHEN[1]
+end
+
+--- "underline" (the default: nothing is stored) or "pause".
+function Settings:setAnswerWhen(mode)
+  if mode == "pause" then self:set(M.KEYS.answer_when, mode) else self:set(M.KEYS.answer_when, nil) end
+end
+
+function Settings:canvasOnStart()
+  if self.getenv("OPENUI_CANVAS_ON_START") == "0" then return false end
+  return self:get(M.KEYS.canvas_on_start) ~= false
+end
+
+function Settings:setCanvasOnStart(on)
+  if on then self:set(M.KEYS.canvas_on_start, nil) else self:set(M.KEYS.canvas_on_start, false) end
+end
+
+--- Whether the plugin opens the canvas at this init (see "Canvas on start").
+--- `launch`: the plugin's table for this KOReader process; `in_reader`: the
+--- plugin's UI is a book (ReaderUI), not the file browser; `on`: the setting.
+function M.open_on_start(launch, in_reader, on)
+  if type(launch) ~= "table" or launch.started then return false end
+  launch.started = true
+  return on == true and not in_reader
 end
 
 function Settings:canvasSeed()

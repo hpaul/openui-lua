@@ -4,7 +4,9 @@ on a 1264x1680 screen: one screenshot of each of its pages, turned with the
 header's next arrow, then a swipe back. Nothing reaches the bridge. Run it
 with SCENARIO_APP=gallery tools/koreader-emulator/scenario.sh gallery.
 ]]
-local NEXT = { 1014, 77 }
+local here = debug.getinfo(1, "S").source:match("^@(.*)/[^/]*$") or "."
+local H = dofile(here .. "/lib/steps.lua")
+local NEXT = H.NEXT
 local steps = { { t = 3, shot = "01-page1" } }
 local t = 4
 for page = 2, 15 do

@@ -1,6 +1,6 @@
 # Third-party notices
 
-openui-lua is MIT licensed. These parts come from other projects, under their own licences. `tools/kobo/install.sh` copies this file into the KOReader plugin.
+openui-lua is MIT licensed. These parts come from other projects, under their own licences. `openui-kobo install` copies this file into the KOReader plugin.
 
 | Part | From | Licence | Where |
 | --- | --- | --- | --- |

@@ -5,10 +5,13 @@ installed on the device.
 
 | Script | What it does |
 | --- | --- |
-| `install.sh` | Installs the OpenUI plugin, over USB or `--ssh HOST`. |
 | `bench.sh HOST` | Runs the canvas benchmark inside KOReader and prints the results. |
 | `mirror.sh HOST` | Shows the Kobo's screen live on the Mac; `--record FILE.mp4` also saves it as a video. |
 | `watch.sh HOST` | A plain live feed of the canvas's events and the bridge's (Claude's) answers. |
+
+The plugin itself is installed with `node bridge/src/cli.ts install [mount]` or
+`install --ssh HOST` from the repository root (`npx -y openui-kobo install`
+without a clone; see `bridge/src/kobo-install.ts`).
 
 All of them need KOReader's SSH server on the Kobo (Tools > More tools >
 SSH server) and the key in `~/.ssh/kobo_ed25519` (`KOBO_SSH_KEY`,
@@ -19,7 +22,7 @@ address from `KOBO_HOST`, so `export KOBO_HOST=192.168.1.174` once is enough.
 
 The mirror and the feed run side by side on the Mac while you use the Kobo.
 
-1. Start the bridge as usual (`tools/bridge/start.sh`, or in its Rex pane) and
+1. Start the bridge as usual (`bridge/start.sh`, or in its Rex pane) and
    open Tools > OpenUI canvas on the Kobo.
 2. Start the mirror. In Rex it draws in its own pane, below the current one:
 

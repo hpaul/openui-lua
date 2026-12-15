@@ -14,6 +14,8 @@ on the knob turns it by an arc round its centre, and a double tap puts it
 down. Last, one card is turned in steps as the knob turns it, timing each
 new turned bitmap (one openui_clay.rotate call, no layout).
 ]]
+local here = debug.getinfo(1, "S").source:match("^@(.*)/[^/]*$") or "."
+local H = dofile(here .. "/lib/steps.lua")
 local S = require("eink.canvas.scene")
 local C = require("eink.canvas.camera")
 local G = require("eink.canvas.geom")
@@ -25,7 +27,7 @@ local ANGLES = { 6, -10, 15, 37 }
 local KNOB_PAN = 300 -- px the content moves down while a card is selected
 local tilted = {}
 
-local function check(app) return (app:check()) end
+local check = H.check
 
 local function setup(app)
   local scene = app.store.scene

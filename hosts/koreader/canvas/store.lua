@@ -33,7 +33,7 @@ temporary file and renamed, never while the pen is down.
     store.default_dir()
 
 A page spec is a doc page's fields: { id, kind, answer, cont, text, done,
-ink, fields, removed, pressed, below, state, size }. Paper pages are copied
+ink, fields, removed, pressed, below, state, selected, size }. Paper pages are copied
 (the paper document is only read): their ids get the prefix "paper-", and
 their ink, field boxes and `below` move from the paper page's coordinates
 (the sheet's top left, `origin`) to card coordinates. A paper page keeps the
@@ -67,7 +67,7 @@ end
 local Store = {}
 Store.__index = Store
 
-local CONTENT = { "text", "done", "ink", "fields", "removed", "pressed", "below", "state" }
+local CONTENT = { "text", "done", "ink", "fields", "removed", "pressed", "below", "state", "selected" }
 
 function M.open(opts)
   opts = opts or {}
@@ -233,6 +233,13 @@ local function shift_strokes(strokes, dx, dy)
   return out
 end
 
+local function copy_map(t)
+  if type(t) ~= "table" then return nil end
+  local out = {}
+  for k, v in pairs(t) do out[k] = v end
+  return out
+end
+
 local function copy_list(t)
   local out = {}
   for i, v in ipairs(type(t) == "table" and t or {}) do
@@ -271,6 +278,7 @@ function M.paper_pages(dir, fs, origin)
         cont = p.cont and (M.PAPER_PREFIX .. p.cont):sub(1, doc.LIMITS.id) or nil,
         ink = shift_strokes(p.ink, -ox, -oy), fields = fields, removed = copy_list(p.removed),
         pressed = copy_list(p.pressed), below = below, state = p.state,
+        selected = copy_map(p.selected),
         size = { w = origin.width },
       }
     end

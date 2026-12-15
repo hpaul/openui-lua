@@ -12,7 +12,8 @@ Clay only says where things go and where lines break (plan §3.7).
     line_height = function(role, hand) return px end,            -- from the host
     scale = 1,  -- optional: spacing scale, for example 0.6 for a compact answer
     whole = true, -- optional, while streaming: see "Streaming" below
-    selected = {}, -- optional: host-kept page of each Tabs or Carousel, by key
+    selected = {}, -- optional: host-kept page of each Tabs or Carousel and open
+                   -- item of each fold, by key (the "page" taps below)
     can_image = function(src) return bool end, -- optional: the host can show it
     below = { [node_id] = y }, -- optional: node starts no higher than y (see "Below")
     card = "ab-3", -- optional: the card or page id; it picks the prose hand
@@ -49,8 +50,8 @@ Clear, refresh and snapshot by paint box, never by layout box.
 
 `tap` says what a tap on the item does; the host carries it out:
 
-  "press"   run the node's action: session:press(id) (Button, the action
-            word of a ListItem)
+  "press"   run the node's action: session:press(id) (Button, a ListItem
+            with an action or an action label: the whole row)
   "write"   the reader writes the field's value: session:write(id, value)
             (Input, TextArea, DatePicker)
   "choose"  pick an option: session:write(target, value), where `target` is
@@ -60,8 +61,15 @@ Clear, refresh and snapshot by paint box, never by layout box.
             (CheckBoxItem, SwitchItem)
   "slide"   move the knob of Slider `id`; `min`, `max`, `step` and `value`
             are the scale as drawn
-  "page"    show page `page` of the Tabs or Carousel drawn under `key`: the
-            host keeps it and passes it back in env.selected[key]
+  "page"    show page `page` of the Tabs or Carousel drawn under `key`, or
+            open or close a fold: the title row of an AccordionItem (key:
+            the Accordion's; page: the item to open, 0 to close it, as only
+            one is open; the first by default) or of a SectionItem of a
+            foldable SectionBlock (key: the SectionBlock's key, ".", the
+            section's index; page: 1 open, 0 closed; the first section is
+            open by default). The host keeps it and passes it back in
+            env.selected[key]; a value that is not a whole number in range
+            means the default
   "follow"  send `text` to the assistant (FollowUpItem)
 
 `page.boxes[id]` is the item box of node `id`, `page.bottom` the y below the
@@ -84,11 +92,14 @@ Cards in a row share it; across, children stretch unless `align` says
 otherwise, so cards in one row get one height and read as a grid.
 
 Streaming (env.whole): a component is drawn only once its statement is
-complete; until then a light pencil underdrawing holds its place, as tall as
-what has arrived so far. Text shows whole lines only. Children that are
-named but not written yet (node.awaiting, core/API.md) get a placeholder in
-their place too, so a row keeps its columns and nothing jumps when they
-arrive.
+complete; until then a placeholder holds its place, as tall as what has
+arrived so far. Text shows whole lines only. Children that are named but
+not written yet (node.awaiting, core/API.md) get a placeholder in their
+place too, so a row keeps its columns and nothing jumps when they arrive.
+A placeholder is an item with `placeholder = true` and no ops: it draws
+nothing. Items are in reading order, so the first placeholder is where the
+next text goes (a host may show waiting dots there: eink.canvas.spinner
+next_spot).
 
 Below (env.below): a node listed there is placed no higher than its y; the
 space above it is left empty and counts in its parent's height, so what

@@ -53,6 +53,7 @@ local bleed = require("eink.bleed")
 local G = require("eink.canvas.geom")
 local S = require("eink.canvas.scene")
 local paint = require("koreader.paint")
+local kpen = require("koreader.pen")
 local doc = require("koreader.doc")
 local marks = require("eink.canvas.marks")
 
@@ -63,11 +64,9 @@ local floor, ceil, max, min = math.floor, math.ceil, math.max, math.min
 
 local M = {}
 
--- Type size and spacing follow the paper app's pages (koreader.paper_app
--- SCALE, SPACE), so a page reads the same on paper and on the canvas.
-local paper_app = require("koreader.paper_app")
-M.SCALE = paper_app.SCALE
-M.SPACE = paper_app.SPACE
+-- Type size and spacing of a page (tokens T.page), as on paper.
+M.SCALE = T.page.scale
+M.SPACE = T.page.space
 M.PAD = T.space.m  -- px inside the frame of a card whose root is not a Card
 M.MIN_H = 96       -- px: the smallest card
 M.INK_PAD = 8      -- px under the lowest ink
@@ -206,17 +205,16 @@ function M.layout(c, library)
   local w, fit = M.fit_of(c, pad)
   local page = { items = {}, boxes = {}, bottom = pad }
   if root then
-    paint.scale = M.SCALE
     local env = paint.env(pad, pad, w - 2 * pad)
     env.scale = M.SPACE
     env.whole = true
-    env.selected = {}
+    -- The pages and folds shown, as the card's live sheet keeps them (koreader.sheet turnPage).
+    env.selected = type(rec.selected) == "table" and rec.selected or {}
     env.card = type(c.id) == "string" and c.id or nil
     env.fit = fit
     env.log = function(message) warn_once(c.id, message) end
     if type(rec.below) == "table" and #rec.below > 0 then env.below = doc.below_ids(root, rec.below) end
-    local ok, built = pcall(layout.build, root, env)
-    paint.scale = 1
+    local ok, built = pcall(paint.with_scale, M.SCALE, layout.build, root, env)
     if ok then
       page = built
       if page.error then warn_once(c.id, page.error) end
@@ -257,25 +255,6 @@ local function bleed_differs(a, b)
 end
 M.bleed_differs = bleed_differs
 
-local seg = { 0, 0, 0, 0 }
-
--- One stroke ({ { x, y, w }, ... }) at offset (ox, oy), as koreader.pen draws ink.
-local function draw_stroke(bb, ox, oy, s)
-  local n = #s
-  if n == 0 then return end
-  if n == 1 then
-    local p = s[1]
-    local w = p.w or M.PEN
-    bb:paintRect(floor(ox + p.x - w / 2 + 0.5), floor(oy + p.y - w / 2 + 0.5), w, w, paint.INK)
-    return
-  end
-  for i = 2, n do
-    local a, b = s[i - 1], s[i]
-    seg[1], seg[2], seg[3], seg[4] = a.x, a.y, b.x, b.y
-    paint.stroke(bb, ox, oy, seg, b.w or M.PEN, nil, false)
-  end
-end
-
 --- Draws card c (its size set from lay) into a new BB8 bitmap of its paint rect.
 function M.paint(c, lay)
   local pr = G.paint_rect(c)
@@ -284,26 +263,20 @@ function M.paint(c, lay)
   bb:fill(Blitbuffer.COLOR_WHITE)
   local ox, oy = -floor(pr.x), -floor(pr.y)
   if lay.framed then
-    for _, pts in ipairs(hand.box(0, 0, c.w, c.h, T.style("frame"), hand.seed("card/" .. tostring(c.id)))) do
-      paint.stroke(bb, ox, oy, pts, M.PEN)
-    end
+    paint.strokes(bb, ox, oy, hand.box(0, 0, c.w, c.h, T.style("frame"), hand.seed("card/" .. tostring(c.id))), M.PEN)
   end
-  paint.scale = M.SCALE
-  local ok, err = pcall(paint.draw, bb, ox, oy, lay.items)
-  paint.scale = 1
+  local ok, err = pcall(paint.with_scale, M.SCALE, paint.draw, bb, ox, oy, lay.items)
   if not ok then
     bb:free()
     error(err, 0)
   end
   for _, set in ipairs(lay.ink) do
     for _, s in ipairs(set.strokes) do
-      if type(s) == "table" then draw_stroke(bb, ox + set.dx, oy + set.dy, s) end
+      if type(s) == "table" then kpen.draw_stroke(bb, ox + set.dx, oy + set.dy, s) end
     end
   end
   if lay.marks and #lay.marks > 0 then
-    paint.scale = M.SCALE
-    local mok, merr = pcall(paint.draw, bb, ox, oy, lay.marks)
-    paint.scale = 1
+    local mok, merr = pcall(paint.with_scale, M.SCALE, paint.draw, bb, ox, oy, lay.marks)
     if not mok then logger.warn("openui canvas: the marks of card", c.id, "could not be drawn:", merr) end
   end
   return bb, bw * bh

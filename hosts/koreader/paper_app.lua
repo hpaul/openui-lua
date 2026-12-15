@@ -1,7 +1,7 @@
 --[[
 OpenUI paper: the pages app of the OpenUI plugin (Tools > OpenUI paper).
-Pages from an agent or from Claude come through the bridge (tools/bridge/,
-protocol in tools/bridge/src/kobo.ts) and are drawn by hand, one page of a
+Pages from an agent or from Claude come through the bridge (bridge/,
+protocol in bridge/src/kobo.ts) and are drawn by hand, one page of a
 document at a time, as on paper (hosts/koreader/doc.lua):
 
   - every page from the bridge is added at the end and shown; the header
@@ -22,10 +22,12 @@ document at a time, as on paper (hosts/koreader/doc.lua):
     /kobo/page with a PNG, REPORT_DELAY s after the last one (remote.lua),
   - the document is saved a few seconds after each change, under KOReader's
     data dir (openui-doc/), and read again when the app opens,
-  - auto-answer (asker.lua): once the user wrote free ink on the page on
-    show and the pen left the screen for AUTO_ASK_PAUSE s, the page goes to
-    Claude (POST /kobo/ask with "auto": true); the reading sign shows where
-    the answer will go. The setting "Auto-answer" turns it off,
+  - auto-answer (asker.lua): once the user underlined their new free ink
+    on the page on show (or, with the setting "Answer when I: pause", once
+    the pen left the screen for AUTO_ASK_PAUSE s), the page goes to Claude
+    (POST /kobo/ask with "auto": true, and "underline": true for an
+    underline); the reading sign shows where the answer will go. The
+    setting "Auto-answer" turns it off,
   - Claude's answer on the asked page (an edit) is drawn while Claude writes
     it, under the user's lowest ink (sheet.lua, beginLive), then merged as
     OpenUI's edit mode says (applyEdit); that is what the page keeps,
@@ -80,13 +82,11 @@ local floor = math.floor
 local M = {}
 
 M.TITLE = "remote" -- the header's name for the document (it was the demo's "remote" example)
-M.SCALE = 1.0 -- type size of the pages
-M.SPACE = 0.85 -- spacing of the pages
-M.CHROME = 0.85 -- type size of the header
-M.STATUS = 0.75 -- type size of the status line
+M.SCALE = T.page.scale -- type size of the pages
+M.SPACE = T.page.space -- spacing of the pages
+M.CHROME = T.page.chrome -- type size of the header
+M.STATUS = T.page.status -- type size of the status line
 M.LIBRARY = "examples/library/openui-chat.json" -- the official OpenUI chat library, under opts.repo
-M.RESEND = 30 -- seconds: after an answer is sent, further presses wait this long
-M.MAX_STATUS_ERROR = 90 -- characters of an error shown in the status line
 M.NEW_DOC_HOLD = 1.0 -- seconds: a finger held this long on the cross asks to start a new document
 
 local now = sheet.now
@@ -94,19 +94,9 @@ local now = sheet.now
 local function log(...) logger.info("openui paper:", ...) end
 local function warn(...) logger.warn("openui paper:", ...) end
 
-local function clip(message)
-  message = tostring(message)
-  if #message > M.MAX_STATUS_ERROR then message = message:sub(1, M.MAX_STATUS_ERROR) .. "..." end
-  return message
-end
+local clip = chrome.clip_status
 
-local function read(path)
-  local f = io.open(path, "rb")
-  if not f then return nil end
-  local s = f:read("*a")
-  f:close()
-  return s
-end
+local read = doc.read_file
 
 local function geom(r) return Geom:new{ x = floor(r.x), y = floor(r.y), w = math.ceil(r.w), h = math.ceil(r.h) } end
 
@@ -152,7 +142,7 @@ function App:init()
     items = function() return (self.sheet and not self.chrome.question) and self.sheet.view.items or {} end,
     boxes = function() return (self.sheet and not self.chrome.question) and self.sheet.view.boxes or {} end,
     node = function(id) return self.sheet and self.sheet.session:node(id) end,
-    on_action = function(action, g) self:onPen(action, g) end,
+    on_action = function(action, g, strokes) self:onPen(action, g, strokes) end,
     keep = function(g) return self.sheet ~= nil and self.sheet:keepInk(g) end,
     line_height = function(role) return self.sheet and self.sheet:lineHeight(role) end,
   }
@@ -202,7 +192,8 @@ function App:start()
     pen = self.pen, record = page, surface = self:surface(),
     log = log,
   }
-  self.asker = asker.new{ app = self, sheet = self.sheet, auto = not self.gallery and self.settings:autoAsk(), log = log }
+  self.asker = asker.new{ app = self, sheet = self.sheet, auto = not self.gallery and self.settings:autoAsk(),
+    trigger = self.settings:answerWhen(), log = log }
   UIManager:setDirty(self, "full")
   if not self.gallery then self:startRemote() end
   self:openDoc(page)
@@ -220,7 +211,7 @@ function App:surface()
       elseif kind == "changed" then
         self:pageChanged(data)
       elseif kind == "wrote" then
-        self.asker:wrote()
+        self.asker:wrote(data)
       elseif kind == "gesture" then
         if self.remote then self.remote:sendGesture(data.action, data.g, self.cur and self.cur.id) end
       elseif kind == "tap" then
@@ -352,10 +343,7 @@ function App:applyEdit(e)
     warn("edit", e.id, "of page", e.target, "not applied:", why)
     self.hint = "an edit could not be applied: " .. clip(why)
     self:dirtyStatus()
-    if r then
-      r:send("/kobo/page", { page = e.target, kind = page and page.kind or "claude", change = "edit", ink = false,
-        removed = openui.js.array({}), edit = e.id, editError = why }, 3)
-    end
+    if r then r:editRefused(e, page and page.kind or "claude", why) end
   end
   if not page then return refuse("the tablet has no such page") end
   self.store:page(page)
@@ -374,18 +362,11 @@ function App:applyEdit(e)
     end
   end)
   if not ok then return refuse("applying it failed: " .. tostring(err)) end
-  if page.kind == "blank" then
-    -- A blank page the user wrote on now holds OpenUI: Claude's answer page when Claude wrote it.
-    page.kind = "claude"
-    page.answer = e.kind == "answer" or nil
-    if on_show then UIManager:setDirty(self, "ui") end
-  end
+  if doc.claude_page(page, e.kind) and on_show then UIManager:setDirty(self, "ui") end
   self.store:changed(page)
   log("edit", e.id, "applied to page", page.id, #merged, "bytes")
   self.hint = on_show and "Claude wrote on this page" or ("page " .. i .. " changed")
   self:dirtyStatus()
-  local removed = {}
-  for k, x in ipairs(page.removed) do removed[k] = { path = x.path, name = x.name, type = x.type } end
   local st = page.state
   if on_show then
     local snap = s:formState()
@@ -395,7 +376,7 @@ function App:applyEdit(e)
   if on_show then png = self:pagePNG() end
   if r then
     r:send("/kobo/page", { page = page.id, kind = page.kind, change = "edit", number = i, count = #d.pages,
-      ink = doc.has_ink(page), removed = openui.js.array(removed), formState = st, png = png, edit = e.id,
+      ink = doc.has_ink(page), removed = doc.removed_list(page), formState = st, png = png, edit = e.id,
       text = merged }, 3)
   end
   if on_show then self:fitPage() end
@@ -415,7 +396,7 @@ function App:onShow()
   return nil
 end
 
-function App:pressSent() return self.sent ~= nil and now() - self.sent < M.RESEND end
+function App:pressSent() return asker.sent_recently(self.sent) end
 
 function App:noteSent(page)
   self.sent = now()
@@ -465,21 +446,15 @@ function App:mayAnswer()
 end
 
 --- Before a press goes out (sheet:press): not twice within RESEND s, only
---- on the latest page from Claude, not while Claude still answers.
+--- on the latest page from Claude. A press while Claude still answers is
+--- taken: it waits and goes out once Claude is free (koreader.asker ask).
 function App:mayPress()
   if self.gallery then return true end
   if self:pressSent() then
     log("press ignored, answer already sent")
     return false
   end
-  if not self:mayAnswer() then return false end
-  if self:answersClaude() and self.remote and self.remote:busy() then
-    log("press ignored, Claude is busy")
-    self.hint = "Claude is still answering"
-    self:dirtyStatus()
-    return false
-  end
-  return true
+  return self:mayAnswer()
 end
 
 --- An event for the assistant (from the session, or a follow-up tap).
@@ -716,17 +691,12 @@ function App:fitPage()
   self.store:changed(cp)
   self.hint = "continued on page " .. (i + 1)
   self:dirtyStatus()
-  local function removed_of(list)
-    local out = {}
-    for j, x in ipairs(list) do out[j] = { path = x.path, name = x.name, type = x.type } end
-    return openui.js.array(out)
-  end
   if r then
     r:send("/kobo/page", { page = page.id, kind = "claude", change = "split", number = i, count = #d.pages,
-      ink = doc.has_ink(page), removed = removed_of(page.removed), formState = s:formState(), png = self:pagePNG(),
+      ink = doc.has_ink(page), removed = doc.removed_list(page), formState = s:formState(), png = self:pagePNG(),
       text = first }, 3)
     r:send("/kobo/page", { page = cp.id, kind = "claude", change = "continued", number = i + 1,
-      count = #d.pages, ink = false, removed = removed_of(cp.removed), formState = state, continues = page.id,
+      count = #d.pages, ink = false, removed = doc.removed_list(cp), formState = state, continues = page.id,
       text = second }, 3)
   end
 end
@@ -866,14 +836,14 @@ end
 
 --- A pen action (adapters/eink/pen.lua): the question takes it while it is
 --- up, else the sheet.
-function App:onPen(action, g)
+function App:onPen(action, g, strokes)
   if self.closed then return end
   if self.chrome.question then
     -- Yes or No with the pen; any other ink fades (sheet:keepInk).
     if g and (g.kind == "tap" or g.kind == "hold") and g.x then self:onConfirm({ x = g.x, y = g.y }) end
     return
   end
-  self.sheet:onPen(action, g)
+  self.sheet:onPen(action, g, strokes)
 end
 
 -- KOReader events -----------------------------------------------------------------------------

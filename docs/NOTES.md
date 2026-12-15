@@ -76,6 +76,7 @@ If time runs out after step 2, that is still a complete Renderer entry.
 - License: MIT.
 - No git commits until the base is built and well tested. Then one commit, or at most two.
 - For now the model (Claude) is called from the Mac and drives the emulator.
+- 15 Dec 2026: the bridge moved from `tools/bridge/` to `bridge/` and ships as the npm package `openui-kobo` (the repository root); an MCP client starts it over stdio, and `openui-kobo install` replaces `tools/kobo/install.sh`.
 
 ## Open decisions
 

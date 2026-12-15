@@ -153,8 +153,8 @@ K.MAX_FREE_STROKES = 2000    -- free-ink strokes kept on one page
 K.MAX_POINTS = pen.LIMITS.points -- points kept of one stroke
 K.MAX_GROUP = pen.LIMITS.strokes -- strokes in one undecided group
 K.MAX_FIELD_STROKES = 2000   -- strokes kept in one field
-K.PALM_WINDOW = 1.0          -- s: finger touches are ignored this long after the pen was near
-K.TAP_DELAY = 0.25           -- s: a finger tap waits this long for the pen before it counts
+K.PALM_WINDOW = pen.THRESHOLDS.palm.window -- s: finger touches are ignored this long after the pen was near
+K.TAP_DELAY = pen.THRESHOLDS.palm.tap_delay -- s: a finger tap waits this long for the pen before it counts
 
 -- Linux input codes (linux/input-event-codes.h) and KOReader's tool types.
 local EV_ABS, ABS_MT_TOOL_TYPE, ABS_MT_PRESSURE = 3, 0x37, 0x3a
@@ -173,7 +173,9 @@ end
 
 local seg = { 0, 0, 0, 0 }
 
---- Draws one stroke (points { x, y, w }) with (ox, oy) as origin.
+--- Draws one stroke (points { x, y, w }) with (ox, oy) as origin, its
+--- points shifted by (dx, dy) (optional). koreader.canvas.card draws a
+--- card's ink with it too.
 local function draw_stroke(bb, ox, oy, s, dx, dy)
   dx, dy = dx or 0, dy or 0
   local n = #s
@@ -190,6 +192,8 @@ local function draw_stroke(bb, ox, oy, s, dx, dy)
     paint.stroke(bb, ox, oy, seg, b.w or K.PEN, nil, false)
   end
 end
+
+K.draw_stroke = draw_stroke
 
 local function grow(r, x, y, w)
   local m = w / 2 + K.MARGIN

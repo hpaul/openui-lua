@@ -4,27 +4,16 @@
 --
 -- Usage: luajit tests/bridge_stream.lua   or   lua tests/bridge_stream.lua
 
-local function script_dir()
-  local src = debug.getinfo(1, "S").source
-  local path = src:sub(1, 1) == "@" and src:sub(2) or src
-  return path:match("^(.*)/[^/]*$") or "."
-end
-local ROOT = script_dir() .. "/.."
+local L = dofile((debug.getinfo(1, "S").source:match("^@(.*)/[^/]*$") or ".") .. "/lib.lua")
+local ROOT = L.ROOT
 package.path = ROOT .. "/core/?.lua;" .. ROOT .. "/core/?/init.lua;" .. ROOT .. "/hosts/?.lua;" .. package.path
 
 local stream = require("koreader.stream")
 local json = require("openui.json")
 local js = require("openui.js")
 
-local pass, fail = 0, 0
-local function ok(name, cond, detail)
-  if cond then
-    pass = pass + 1
-  else
-    fail = fail + 1
-    print("FAIL " .. name .. (detail and (": " .. tostring(detail)) or ""))
-  end
-end
+local S = L.suite("bridge_stream")
+local ok = S.ok
 
 local function read(path)
   local f = assert(io.open(path, "rb"))
@@ -513,6 +502,22 @@ do
   ok("ask: on_started says edit or agent", table.concat(log, "|") == "u-1 edit|nil agent", table.concat(log, "|"))
 end
 
+do -- an error reply gives its HTTP status too (409: Claude is already answering, koreader.remote waits)
+  local T, R = fake_time(), fake_requests()
+  local got = {}
+  stream.ask{ base = "http://h:1", body = "{}", request = R.request, schedule = T.schedule, unschedule = T.unschedule,
+    on_started = function() got.started = true end,
+    on_error = function(m, status) got.m, got.status = m, status end }
+  R.last().opts.on_head(409, {})
+  R.last().opts.on_error("HTTP 409: Claude is already answering a page.")
+  ok("ask: an error reply's status goes with its message", got.status == 409 and got.m:find("409", 1, true) ~= nil
+    and not got.started, tostring(got.status))
+  stream.ask{ base = "http://h:1", body = "{}", request = R.request, schedule = T.schedule, unschedule = T.unschedule,
+    on_error = function(m, status) got.m2, got.status2 = m, status end }
+  R.last().opts.on_error("the connection closed before the reply was complete")
+  ok("ask: no reply, no status", got.m2 ~= nil and got.status2 == nil, tostring(got.status2))
+end
+
 do
   local T, R = fake_time(), fake_requests()
   local log = {}
@@ -572,5 +577,4 @@ do
   ok("ask: a callback that raises is contained", #log4 == 0)
 end
 
-print(string.format("bridge_stream: %d passed, %d failed (%s)", pass, fail, _VERSION .. (jit and (" / " .. jit.version) or "")))
-os.exit(fail == 0 and 0 or 1)
+S.done()

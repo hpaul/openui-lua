@@ -5,18 +5,12 @@
 -- paint box, start on the screen when they can and take their size from the
 -- free space between cards, not the screen (D20), and resolve when stale; a
 -- place chosen earlier kept, narrowed or moved when cards came (P.keep);
--- push-down (D5) that moves only cards below and leaves no new overlap.
+-- push-down (D5) that moves only cards below and leaves no new overlap, and
+-- its mirror pull-up (a fold closed) that moves them up, never into a card.
 --
 -- Usage: luajit tests/canvas_place.lua   or   lua tests/canvas_place.lua
 
-local function script_dir()
-  local src = debug.getinfo(1, "S").source
-  local path = src:sub(1, 1) == "@" and src:sub(2) or src
-  return path:match("^(.*)/[^/]*$") or "."
-end
-package.path = script_dir() .. "/?.lua;" .. package.path
-
-local L = require("canvas_lib")
+local L = dofile((debug.getinfo(1, "S").source:match("^@(.*)/[^/]*$") or ".") .. "/lib.lua")
 local Sc = require("eink.canvas.scene")
 local P = require("eink.canvas.place")
 local G = require("eink.canvas.geom")
@@ -333,6 +327,86 @@ do -- push-down (D5)
   ok("push-down of an unknown card: nothing", #P.push_down(Sc.new(), "x", 0) == 0)
 end
 
+do -- pull-up (user, 15 Dec): a card that shrank (a fold closed) pulls the cards below it up
+  local function scene_of(list)
+    local scene = Sc.new()
+    for _, c in ipairs(list) do Sc.add(scene, { id = c[1], x = c[2], y = c[3], w = c[4], h = c[5], bleed = BL }) end
+    return scene
+  end
+  local function dy_of(plan, id)
+    for _, m in ipairs(plan) do if m.id == id then return m.dy end end
+    return nil
+  end
+  -- g shrinks by 300 px; b sits under it (tight), c under b, d beside g (another column).
+  local scene = scene_of({ { "g", 0, 0, 600, 800 }, { "b", 0, 800 + GAP + 24, 600, 200 },
+    { "c", 100, 800 + GAP + 24 + 200 + GAP + 24, 300, 100 }, { "d", 1000, 900, 400, 200 } })
+  local g = Sc.get(scene, "g")
+  local old = g.pb.y + g.pb.h
+  Sc.resize(scene, "g", 600, 500)
+  local plan = P.pull_up(scene, "g", old)
+  ok("pull-up: the card under it comes up by the height lost", dy_of(plan, "b") == -300, tostring(dy_of(plan, "b")))
+  ok("pull-up: a card under that one follows it", dy_of(plan, "c") == -300, tostring(dy_of(plan, "c")))
+  ok("pull-up: a card in another column stays", dy_of(plan, "d") == nil)
+  -- Push it back down: the same cards return to where they were.
+  P.apply(scene, plan)
+  local b_up = Sc.get(scene, "b").y
+  local old2 = g.pb.y + g.pb.h
+  Sc.resize(scene, "g", 600, 800)
+  P.apply(scene, P.push_down(scene, "g", old2))
+  ok("pull-up then push-down: a tight card is back where it was", Sc.get(scene, "b").y == 800 + GAP + 24
+    and b_up == 800 + GAP + 24 - 300, tostring(Sc.get(scene, "b").y))
+
+  -- Never into another card: a card that does not move stops the one below it.
+  local s2 = scene_of({ { "g", 0, 0, 600, 800 }, { "w", 400, 700, 600, 200 }, { "b", 0, 1000, 600, 200 } })
+  local g2 = Sc.get(s2, "g")
+  local old3 = g2.pb.y + g2.pb.h
+  Sc.resize(s2, "g", 600, 300)
+  local p2 = P.pull_up(s2, "g", old3)
+  local w = Sc.get(s2, "w")
+  local bdy = dy_of(p2, "b")
+  P.apply(s2, p2)
+  local b = Sc.get(s2, "b")
+  ok("pull-up: a card that stays stops the one below it at the gap", bdy ~= nil and bdy < 0
+    and math.abs(b.pb.y - (w.pb.y + w.pb.h + GAP)) < 1e-6, tostring(bdy))
+  ok("pull-up: the card in the way does not move", dy_of(p2, "w") == nil)
+
+  -- Random scenes: only cards below move, only up, and no new overlap.
+  local r = L.rng(7)
+  local bad, newover = 0, 0
+  for _ = 1, 40 do
+    local s = random_scene(r, 30, 3000)
+    Sc.add(s, { id = "g", x = r.int(-500, 500), y = r.int(-500, 500), w = 600, h = r.int(800, 2500), bleed = BL })
+    local before = {}
+    for _, a in ipairs(s.cards) do
+      for _, o in ipairs(s.cards) do
+        if a ~= o and G.overlaps(a.pb, o.pb, 0) then before[a.id .. "|" .. o.id] = true end
+      end
+    end
+    local gg = Sc.get(s, "g")
+    local ob = gg.pb.y + gg.pb.h
+    Sc.resize(s, "g", 600, r.int(100, 700))
+    local pl = P.pull_up(s, "g", ob)
+    local moved = {}
+    for _, m in ipairs(pl) do
+      moved[m.id] = true
+      if not (m.dy < 0) or Sc.get(s, m.id).pb.y < ob then bad = bad + 1 end
+    end
+    if #pl > P.PUSH_MAX then bad = bad + 1 end
+    P.apply(s, pl)
+    for _, a in ipairs(s.cards) do
+      if moved[a.id] then
+        for _, o in ipairs(s.cards) do
+          if a ~= o and G.overlaps(a.pb, o.pb, 0) and not before[a.id .. "|" .. o.id] then newover = newover + 1 end
+        end
+      end
+    end
+  end
+  ok("pull-up moves only cards below, and only up", bad == 0, bad)
+  ok("pull-up makes no new overlap", newover == 0, newover)
+  ok("pull-up of an unknown card, or one that grew: nothing", #P.pull_up(Sc.new(), "x", 0) == 0
+    and #P.pull_up(scene, "g", -1e9) == 0)
+end
+
 do -- the region an answer goes to when the model names none (P5)
   local scene = Sc.new()
   Sc.add(scene, { id = "ink", x = 100, y = 100, w = 400, h = 200 })
@@ -363,6 +437,7 @@ do -- junk never raises
       P.keep(scene, j, j, j, j)
       P.regions(scene, "a", { x = 0, y = 0, w = 1264, h = 1504 }, { max_w = j, max_h = j })
       P.push_down(scene, "a", j, j)
+      P.pull_up(scene, "a", j, j)
       P.apply(scene, { { id = "a", dy = j } })
       P.apply(scene, j)
       P.choose(j, j)

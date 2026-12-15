@@ -16,6 +16,8 @@ does to the page items of adapters/eink/layout.lua.
   pen.recent(g)                  -- what the host keeps of a group that was
                                  -- writing, for ctx.recent (see "Dots")
   pen.is_dot(g, recent)          -- whether tap `g` is a dot of that writing
+  pen.underline(strokes, above)  -- whether the group ends with an underline
+                                 -- of the writing above it (see "Underline")
 
 A stroke is a list of points { x =, y =, t = seconds } from pen-down to
 pen-up (a point may also carry p, the pressure from 0 to 1; nothing here
@@ -92,6 +94,20 @@ tried. Then:
     would also land).
 The host hides the item and its children and draws nothing in their place.
 
+Underline (asking, hosts/koreader/asker.lua). Free writing is asked about
+once the user underlines it: the group's last stroke is a strike (as above)
+that is level (THRESHOLDS.underline.slope, stricter than a strike's), lies
+just under the bottom of the writing (its middle at most underline.below
+under it, and at most underline.above, or underline.rise of the writing's
+height, above it, so a line through the letters is crossing out, not an
+underline) and spans underline.cover of the writing's width. The writing is
+the group's other strokes, when the underline came in the same group (drawn
+quickly after the words), else `above`, the box of the newest writing before
+it. A short or slanted line, or one further down (the next line of
+writing), stays plain ink. The underline does not act on the page: a strike
+on a component's text line still removes it, an underline there removes
+nothing (see "Removing"); the host keeps the underline as ink.
+
 `ctx` is optional: ctx.node(id) gives the session node of a group (to see
 which option is chosen and its rules), ctx.has_ink(id) says whether field
 `id` already holds handwriting, ctx.line_height(role) the height of a text
@@ -160,6 +176,13 @@ P.THRESHOLDS = {
     tap = 0,                          -- s: a tap outside fields acts at once
   },
   group = { reach = 12 },             -- mm: a stroke starting this near the group joins it
+  underline = {                       -- a strike that asks about the writing above it (see "Underline")
+    below = 6,                        -- mm: its middle lies at most this far under the writing's bottom
+    above = 2,                        -- mm: and at most this far above that bottom (through the letters' feet)
+    rise = 0.25,                      -- and at most this share of the writing's height above it
+    cover = 0.5,                      -- share of the writing's width it spans at least
+    slope = 10,                       -- degrees from level at most
+  },
   hit = {
     tap = 1,                          -- mm: a tap this far outside an item still hits it
     mark = 3,                         -- mm: the same for ticks, circles and strikes
@@ -173,6 +196,10 @@ P.THRESHOLDS = {
   scrub = {
     cover = 0.6,                      -- share of a stroke's points under a scribble for it to go
     reach = 1.5,                      -- mm: the scribble's box grows by this much
+  },
+  palm = {
+    window = 1.0,                     -- s: finger touches are ignored this long after the pen was near
+    tap_delay = 0.25,                 -- s: a finger tap waits this long for the pen before it counts
   },
 }
 
@@ -200,7 +227,7 @@ local TH = P.THRESHOLDS
 -- Geometry
 -- ---------------------------------------------------------------------------
 
-local function num(v) return type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge end
+local num = js.is_finite
 
 local function good(pt) return type(pt) == "table" and num(pt.x) and num(pt.y) end
 
@@ -693,6 +720,36 @@ function P.is_dot(g, recent)
   local dx = max(b.x - g.x, 0, g.x - (b.x + b.w))
   local dy = max(b.y - g.y, 0, g.y - (b.y + b.h))
   return sqrt(dx * dx + dy * dy) <= TH.dot.reach * MM
+end
+
+--- Whether group `strokes` ends with an underline of writing (see
+--- "Underline"). `above`: the box { x =, y =, w =, h = } of the newest
+--- writing before the group, used when the group is the line alone.
+function P.underline(strokes, above)
+  if type(strokes) ~= "table" then return false end
+  local n = min(#strokes, P.LIMITS.strokes)
+  if n == 0 then return false end
+  local last = clean(strokes[n])
+  if #last < 2 then return false end
+  local g = P.classify({ last })
+  if g.kind ~= "strike" then return false end
+  local U = TH.underline
+  local a, b = last[1], last[#last]
+  if abs(b.y - a.y) > abs(b.x - a.x) * math.tan(U.slope * DEG) then return false end
+  local box = above
+  if n > 1 then
+    local rest = {}
+    for i = 1, n - 1 do rest[i] = strokes[i] end
+    local x, y, w, h = P.bounds(rest)
+    box = x and { x = x, y = y, w = w, h = h } or nil
+  end
+  if type(box) ~= "table" or not (num(box.x) and num(box.y) and num(box.w) and num(box.h)) or box.w <= 0 then
+    return false
+  end
+  local bottom = box.y + box.h
+  if g.y > bottom + U.below * MM or g.y < bottom - min(U.above * MM, U.rise * box.h) then return false end
+  local span = min(g.box.x + g.box.w, box.x + box.w) - max(g.box.x, box.x)
+  return span >= U.cover * box.w
 end
 
 --- The action of gesture `g` on `items`, or nil. Later items lie on top, so

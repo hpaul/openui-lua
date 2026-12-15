@@ -45,6 +45,10 @@ cards around the view are rendered ahead.
                          -- end; returns the canvas rects they and the mark covered
     v.cross              -- the delete mark's canvas rect, or nil
     v:panBy(dx, dy)      -- a jump (the page buttons): one frame, then the settle
+    v:panTo(x, y, frames, done) -- the view's top left to canvas point x, y (an
+                         -- agent's pan_view): a jump, or a glide of `frames`
+                         -- pan frames, then the settle; done(cam, why) once
+                         -- it is there, or where an input stopped it (why)
     v:redraw(cr, kind)   -- canvas rect cr changed (a card drawn again): compose
                          -- it now, refresh it (kind "stream"/"ui": ui, "ink": fast,
                          -- "spin": a2, paced with the pan and drag frames)
@@ -88,6 +92,13 @@ tap on a card when nothing is carried goes to out.tap (its buttons). Palm:
 a finger landing while the pen is near is ignored until it lifts; a pen
 arriving during a pan puts the camera back, during a finger drag the cards
 go back to where that finger found them.
+
+Glide (pan_view, demo 14 Dec): panTo with frames > 1 moves the camera in
+that many eased steps of one pan, each step when the planner's next A2
+frame may go (PAN_FRAME_MS), so each step is one pan frame; the last step
+ends the pan and the settle follows as after a finger pan. Any finger or
+pen input stops the glide where it is (done gets why), and a finger pan
+then goes on from there. A glide with nowhere to go does nothing.
 ]]
 
 local G = require("eink.canvas.geom")
@@ -111,6 +122,9 @@ M.AHEAD_MAX = 8      -- cards rendered ahead after one settle
 M.AHEAD_FILL = 0.75  -- no rendering ahead once the cache holds this share of its budget
 M.SLOW_RENDER_MS = 150 -- a card drawn ahead slower than this is logged (it holds up input)
 M.CARRY_TOL = 8      -- px round a carried card that still hits it
+M.GLIDE_FRAMES = 4   -- pan frames of a glide (panTo): about one second at PAN_FRAME_MS
+M.GLIDE_STOPPED = "the user touched the screen"
+M.GLIDE_REPLACED = "another pan took its place"
 
 local V = {}
 V.__index = V
@@ -517,6 +531,7 @@ end
 --- A finger event (koreader.canvas.input).
 function V:input(ev)
   if self.closed then return end
+  self:stopGlide(M.GLIDE_STOPPED)
   self:apply(Gs.input(self.gs, ev, self.ctx), ev.t)
   -- The machine's timers run against the event's time here: a hold comes
   -- only from the timer (tick with no time), after waiting input was read.
@@ -526,15 +541,77 @@ end
 --- Moves the content by dx, dy screen px at once (a page button).
 function V:panBy(dx, dy)
   if self.closed then return end
+  self:panTo(self.cam.x - dx / self.cam.scale, self.cam.y - dy / self.cam.scale, 1)
+end
+
+-- One step of the glide under way: the camera eased toward its target, one
+-- pan frame; the last step ends the pan (the settle follows).
+local function glide_step(self, g)
+  if self.closed or self.glide ~= g then return end
+  g.i = g.i + 1
+  local k = g.i / g.n
+  k = 1 - (1 - k) * (1 - k) -- ease out: quick first, slow into place
   local t = self.now()
-  self.pan = { x0 = self.cam.x, y0 = self.cam.y, t0 = t, frames = {}, jump = true }
-  self.metrics.pans = self.metrics.pans + 1
-  set_cam(self, self.cam.x - dx / self.cam.scale, self.cam.y - dy / self.cam.scale)
+  set_cam(self, g.x0 + (g.x1 - g.x0) * k, g.y0 + (g.y1 - g.y0) * k)
   follow(self)
   R.want(self.planner, "pan", nil, t)
-  R.want(self.planner, "end", nil, t)
-  self.pan.ended = t
+  if g.i >= g.n then
+    self.glide = nil
+    R.want(self.planner, "end", nil, t)
+    if self.pan then self.pan.ended = t end
+    self:tick()
+    if g.done then g.done(self.cam) end
+    return
+  end
   self:tick()
+  local due = self.planner.frame_due or t
+  self.after(max(0, due - self.now()), function() glide_step(self, g) end)
+end
+
+--- The view's top left to canvas point x, y, clamped as a finger pan: at
+--- once (frames 1: one frame) or gliding in `frames` pan frames, then the
+--- settle. done(cam, why) once the camera is there, or where an input
+--- stopped the glide (why).
+function V:panTo(x, y, frames, done)
+  if self.closed then return end
+  self:stopGlide(M.GLIDE_REPLACED)
+  local x0, y0 = self.cam.x, self.cam.y
+  local t = self.now()
+  frames = max(1, floor(tonumber(frames) or 1))
+  set_cam(self, x, y)
+  local x1, y1 = self.cam.x, self.cam.y
+  if frames > 1 and x1 == x0 and y1 == y0 then
+    if done then done(self.cam) end
+    return
+  end
+  self.pan = { x0 = x0, y0 = y0, t0 = t, frames = {}, jump = frames == 1 or nil }
+  self.metrics.pans = self.metrics.pans + 1
+  if frames == 1 then
+    follow(self)
+    R.want(self.planner, "pan", nil, t)
+    R.want(self.planner, "end", nil, t)
+    self.pan.ended = t
+    self:tick()
+    if done then done(self.cam) end
+    return
+  end
+  self.cam.x, self.cam.y = x0, y0
+  self.glide = { x0 = x0, y0 = y0, x1 = x1, y1 = y1, n = frames, i = 0, done = done }
+  glide_step(self, self.glide)
+end
+
+--- Stops the glide under way where it is (its done gets why); the pan ends
+--- there, and a finger pan that follows goes on from there.
+function V:stopGlide(why)
+  local g = self.glide
+  if not g then return end
+  self.glide = nil
+  local t = self.now()
+  local p = self.pan
+  if p then p.x0, p.y0, p.ended = self.cam.x, self.cam.y, t end
+  R.want(self.planner, "end", nil, t)
+  self:tick()
+  if g.done then g.done(self.cam, why) end
 end
 
 -- Frames -----------------------------------------------------------------------------------

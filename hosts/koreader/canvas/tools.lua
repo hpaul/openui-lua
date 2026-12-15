@@ -1,6 +1,7 @@
 --[[
 Claude's tools on the canvas (phase P6): the canvas ops of the bridge
-(tools/bridge/src/kobo.ts "The canvas": marks, move, view), the ink map and
+(bridge/src/kobo.ts "The canvas": marks, move, view, pan, and the
+requests clear and remove that the user confirms), the ink map and
 set-of-mark image that go with a canvas ask, the place and layout an agent
 asks for a new card, and the eraser over Claude's marks (D18). The marks
 themselves (parsing, geometry, drawing, ids) are eink.canvas.marks; the card
@@ -9,6 +10,7 @@ bitmap draws them (koreader.canvas.card, page.marks).
     local tools = require("koreader.canvas.tools")
     local t = tools.new{ host = app }
     t:deliverOp(op, piece, done)   -- koreader.remote A.deliverOp
+    t:sendOp(op, body)             -- an op's outcome when it is about no card (POST /kobo/op)
     t:askExtra(id, report)         -- koreader.asker A:askExtra: inkmap + somPng
     t:reportExtra(page, body)      -- koreader.remote A.reportExtra: card box + marks
     t:placeOf(where)               -- a new card's spot for X-OpenUI-Place/-Layout, or nil
@@ -27,6 +29,22 @@ The ink map an ask sent is kept per card (maps), so an id in Claude's reply
 means what Claude saw; a new map keeps the ids of words whose strokes stay
 (eink.inkmap prev).
 
+Requests (user, 14 Dec): Claude may ask to clear the canvas or to delete
+its own answer cards (eink.canvas.remove claude), never the user's writing.
+The app asks in the same hand-drawn banner as the header's Clear and the
+delete mark (host askClear, askDelete); only the user's tap does it, and
+the banner goes by itself after the op's `wait` seconds. The outcome goes to
+the bridge as POST /kobo/op: choice "cleared", "removed", "kept", "timeout"
+or "refused", with the cards removed and those refused and why.
+
+Pan (pan_view, demo 14 Dec): an agent moves the user's view, never a card:
+it centres a card or a canvas point, or moves the view by dx, dy canvas
+px, with the camera's clamp of a finger pan; "glide" (the default) takes a
+few A2 pan frames (koreader.canvas.viewer panTo), then the usual settle.
+Refused while a finger or the pen is down, a card is carried or a
+question is up. The outcome goes as POST /kobo/op: "view" (the canvas rect
+shown now), or "error"; both when the user stopped the glide.
+
 Rules (plan §15, D18): marks never touch the user's ink (they are a list on
 the page, drawn over the ink); a note goes in free space, never on the
 writing (eink.canvas.marks place_note); an eraser stroke that starts on a
@@ -35,7 +53,8 @@ dropped.
 
 `host` is the canvas app (koreader.canvas.app): store, cam, cache, live,
 viewer, remote, pen, target, and cardChanged(id, kind), cardPNG(id),
-cardsMoved(ids), redraw(rect, kind), log(...).
+cardsMoved(ids), redraw(rect, kind), askClear(o), askDelete(ids, why, o),
+log(...).
 ]]
 
 local openui = require("openui")
@@ -43,6 +62,7 @@ local G = require("eink.canvas.geom")
 local C = require("eink.canvas.camera")
 local S = require("eink.canvas.scene")
 local P = require("eink.canvas.place")
+local RM = require("eink.canvas.remove")
 local marks = require("eink.canvas.marks")
 local inkmap = require("eink.inkmap")
 local paint = require("koreader.paint")
@@ -50,6 +70,7 @@ local kpen = require("koreader.pen")
 local card = require("koreader.canvas.card")
 local render = require("koreader.canvas.render")
 local remote = require("koreader.remote")
+local doc = require("koreader.doc")
 local bleed = require("eink.bleed")
 
 local json, js = openui.json, openui.js
@@ -57,11 +78,22 @@ local floor, ceil, max, min = math.floor, math.ceil, math.max, math.min
 
 local M = {}
 
-M.CAN = "marks,move,view,place" -- what the canvas takes beyond pages and edits (kobo.ts listenCan)
+M.CAN = "marks,move,view,place,clear,remove,pan" -- what the canvas takes beyond pages and edits (kobo.ts listenCan)
 M.SOM_SCALE = 0.6        -- the ids' type size on a set-of-mark image (role data: about 23 px)
 M.SOM_ROLE = "data"
 M.VIEW_MAX = 4000        -- px: the largest canvas rect a view draws, each way
 M.VIEW_PAD = 40          -- px round a card a view of one card shows
+M.ASK_WAIT = 60          -- s: a request's banner goes by itself (no answer) when its op names no `wait`
+M.ASK_WAIT_MAX = 300     -- s: the longest `wait` an op may name
+M.BUSY = "the tablet is asking the user something else; try again once they answered"
+M.PAN_REFUSED = {
+  finger = "the user's finger is on the screen",
+  pen = "the user's pen is down",
+  carry = "the user has a card picked up (carried)",
+  ask = "the tablet is asking the user something; try again once they answered",
+  what = "give card, both x and y, or dx and dy",
+  number = string.format("x, y, dx and dy must be numbers of canvas px within %g either way", G.MAX_COORD),
+}
 
 local Tools = {}
 Tools.__index = Tools
@@ -90,11 +122,9 @@ function Tools:tookMarks() return self.stroke == "marks" end
 
 function Tools:scene() return self.host.store.scene end
 
--- Text measures at a paint scale (koreader.paint scales type by paint.scale).
+-- fn(...) at a paint scale (koreader.paint scales type by paint.scale); nil when it raises.
 local function with_scale(scale, fn, ...)
-  paint.scale = scale
-  local ok, a, b = pcall(fn, ...)
-  paint.scale = 1
+  local ok, a, b = pcall(paint.with_scale, scale, fn, ...)
   if ok then return a, b end
   return nil
 end
@@ -282,6 +312,8 @@ end
 
 -- Ops ----------------------------------------------------------------------------------------
 
+local body_of = remote.object
+
 -- A page report for an op (POST /kobo/page), sent at once.
 local function report_op(self, id, change, op, extra)
   local host = self.host
@@ -339,17 +371,69 @@ function Tools:deliverOp(op, piece, done)
     return
   end
   if done ~= true then return end
+  local request = op.op == "clear" or op.op == "remove"
   if op.too_long then
     local why = "the op's body is too long"
-    if op.op == "view" then self:sendView(op, { error = why }) else report_op(self, op.card, "moved", op, { opError = why }) end
+    if op.op == "view" then self:sendView(op, { error = why })
+    elseif op.op == "move" then report_op(self, op.card, "moved", op, { opError = why })
+    else self:sendOp(op, { error = why }) end
   elseif op.op == "move" then
     self:move(op)
   elseif op.op == "view" then
     self:view(op)
+  elseif op.op == "pan" then
+    self:pan(op)
+  elseif request then
+    self:request(op)
+  else
+    self:sendOp(op, { error = "the tablet does not know the op " .. tostring(op.op):sub(1, 40) })
   end
 end
 
-local body_of = remote.object
+--- The outcome of an op that is about no card (a request, an unknown op): POST /kobo/op.
+function Tools:sendOp(op, body)
+  body.op = op.id
+  if self.host.remote then self.host.remote:send("/kobo/op", body, 1) end
+end
+
+-- The refused cards as the bridge reads them.
+local function refusals(list)
+  local out = js.array({})
+  for i, r in ipairs(list or {}) do out[i] = { id = r.id, why = r.why } end
+  return out
+end
+
+--- clear, remove: Claude asks; the user decides in the banner (host askClear,
+--- askDelete, as the header's Clear and the delete mark). remove takes only
+--- Claude's own answers (RM.claude: never the user's writing, nor a card
+--- they wrote on); the rest are refused, with why.
+function Tools:request(op)
+  local host = self.host
+  local b = body_of(op.text) or {}
+  local wait = max(1, min(M.ASK_WAIT_MAX, G.num(b.wait) or M.ASK_WAIT))
+  if op.op == "clear" then
+    local asked = host:askClear{ wait = wait, by = "claude", done = function(choice, why)
+      self:sendOp(op, { choice = choice, error = why })
+    end }
+    if not asked then self:sendOp(op, { error = M.BUSY }) end
+    return
+  end
+  local ids = {}
+  for _, id in ipairs(type(b.cards) == "table" and b.cards or {}) do
+    if type(id) == "string" then ids[#ids + 1] = id end
+  end
+  local plan = RM.claude(self:scene(), ids, function(c) return doc.has_ink(c.page) end)
+  host:log("Claude asks to delete", table.concat(ids, ","), "; may:", table.concat(plan.asked, ","),
+    #plan.refused > 0 and ("; refused " .. #plan.refused) or "")
+  local refused = refusals(plan.refused)
+  if #plan.asked == 0 then
+    return self:sendOp(op, { choice = "refused", refused = refused })
+  end
+  local asked = host:askDelete(plan.asked, "claude", { wait = wait, done = function(choice, gone)
+    self:sendOp(op, { choice = choice, removed = gone and js.array(gone) or nil, refused = refused })
+  end })
+  if not asked then self:sendOp(op, { error = M.BUSY, refused = refused }) end
+end
 
 -- A P.place spec for a place from the bridge ({ beside, side } | { x, y } | { region }).
 local function place_spec(p)
@@ -396,6 +480,58 @@ function Tools:move(op)
   host:log(string.format("moved card %s to %d,%d (%s, %d linked)", id, c.x, c.y, tostring(how), #ids - 1))
   host:redraw(G.union(before, after), "ui")
   report_op(self, id, "moved", op, { card = G.copy(c.pb) })
+end
+
+-- Why the user's view may not move now (pan), or nil.
+local function pan_busy(host)
+  local v = host.viewer
+  if host.chrome and host.chrome.question then return M.PAN_REFUSED.ask end
+  if v.gs.finger ~= nil then return M.PAN_REFUSED.finger end
+  if (host.pen and host.pen.down) or v.gs.pen ~= nil then return M.PAN_REFUSED.pen end
+  if v:carrying() then return M.PAN_REFUSED.carry end
+  return nil
+end
+
+--- pan: the user's view (never a card) to a card, a canvas point or by
+--- dx, dy canvas px, clamped as a finger pan; gliding unless glide is false.
+function Tools:pan(op)
+  local host = self.host
+  if not host.viewer then return self:sendOp(op, { error = "the canvas is not open" }) end
+  local b = body_of(op.text) or {}
+  local why = pan_busy(host)
+  if why then return self:sendOp(op, { error = why }) end
+  local n = {}
+  for _, k in ipairs({ "x", "y", "dx", "dy" }) do
+    if b[k] ~= nil then
+      n[k] = G.num(b[k])
+      if not n[k] then return self:sendOp(op, { error = M.PAN_REFUSED.number }) end
+    end
+  end
+  local cam = C.new(host.cam)
+  local what
+  if type(b.card) == "string" then
+    local c = S.get(self:scene(), b.card)
+    if not c then return self:sendOp(op, { error = "no such card on the canvas" }) end
+    C.look_at(cam, c.pb)
+    what = "card " .. c.id
+  elseif n.x and n.y then
+    C.look_at(cam, { x = n.x, y = n.y, w = 0, h = 0 })
+    what = string.format("point %d,%d", n.x, n.y)
+  elseif n.dx or n.dy then
+    local dx, dy = n.dx or 0, n.dy or 0
+    C.pan(cam, -dx * cam.scale, -dy * cam.scale)
+    what = string.format("by %d,%d", dx, dy)
+  else
+    return self:sendOp(op, { error = M.PAN_REFUSED.what })
+  end
+  local frames = b.glide == false and 1 or require("koreader.canvas.viewer").GLIDE_FRAMES
+  host.viewer:panTo(cam.x, cam.y, frames, function(now, stopped)
+    local v = C.view(now)
+    local shown = { x = floor(v.x), y = floor(v.y), w = ceil(v.w), h = ceil(v.h) }
+    host:log(string.format("panned the view to %d,%d %dx%d (%s, %s)%s", shown.x, shown.y, shown.w, shown.h, what,
+      frames > 1 and "glide" or "jump", stopped and ("; stopped: " .. stopped) or ""))
+    self:sendOp(op, { view = shown, error = stopped })
+  end)
 end
 
 --- The canvas rect a view op shows: the user's view, a card with a margin,

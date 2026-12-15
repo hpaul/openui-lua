@@ -1,0 +1,45 @@
+{
+  "name": "openui-kobo",
+  "version": "1.0.0",
+  "description": "OpenUI on a Kobo e-ink tablet: a pure-Lua OpenUI renderer for KOReader, and the bridge that lets Claude draw pages you answer with the pen (MCP server).",
+  "license": "MIT",
+  "repository": "github:hpaul/openui-lua",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "bin": {
+    "openui-kobo": "bridge/dist/cli.js"
+  },
+  "files": [
+    "bridge/dist/",
+    "bridge/*.txt",
+    "core/",
+    "adapters/eink/",
+    "hosts/koreader/",
+    "!hosts/koreader/openui.koplugin/lib",
+    "examples/library/openui-chat.json",
+    "examples/library/LICENSE",
+    "prebuilt/kobo/",
+    "skills/",
+    "NOTICE.md"
+  ],
+  "scripts": {
+    "build": "tsc -p bridge/tsconfig.build.json",
+    "prepare": "npm run build",
+    "prepublishOnly": "npm run typecheck && npm test",
+    "start": "node bridge/src/cli.ts serve",
+    "fake": "node bridge/src/cli.ts serve --fake",
+    "typecheck": "tsc -p bridge/tsconfig.json",
+    "test": "node --test bridge/test/*.test.ts"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "1.20.0",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "typescript": "7.0.2"
+  }
+}

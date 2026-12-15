@@ -57,6 +57,8 @@ unknown kind gets DEFAULT on every side, and nothing raises.
 ]]
 
 local T = require("eink.tokens")
+local hand = require("eink.hand")
+local js = require("openui.js")
 
 local B = {}
 
@@ -111,7 +113,7 @@ local DEFAULT_STYLE = {
 }
 
 local function num(v, d)
-  if type(v) ~= "number" or v ~= v or v == math.huge or v == -math.huge then return d end
+  if not js.is_finite(v) then return d end
   return v
 end
 
@@ -166,16 +168,8 @@ function B.rough(dx, dy, st, s)
   return J + 0.75 * bow * dy, J + 0.75 * bow * dx
 end
 
--- Halved roughness for small shapes (hand.lua `sized`).
-local function sized(st, w, h, s)
-  if w * h < (st.small_w or 0) * s * (st.small_h or 0) * s then
-    local c = {}
-    for k, v in pairs(st) do c[k] = v end
-    c.roughness = (st.roughness or 1) / 2
-    return c
-  end
-  return st
-end
+-- Halved roughness for small shapes, as the shapes are drawn.
+local sized = hand.sized
 
 local K = {}
 

@@ -16,46 +16,30 @@
 --   - move: by dx, dy and beside a card, its answers move with it; refused
 --     while the user drags it;
 --   - view: POST /kobo/view with the cards, their word ids and marks;
---   - X-OpenUI-Place / -Layout place an agent's new card and keep its tilt hint.
+--   - X-OpenUI-Place / -Layout place an agent's new card and keep its tilt hint;
+--   - the requests clear and remove come through the listen as ops (their
+--     body streamed), ask the app (askClear, askDelete) with the op's wait
+--     (clamped), never show as a page; an op the tablet does not know is
+--     reported (POST /kobo/op), never shown as a page either.
 --
 -- Usage: luajit tests/canvas_tools.lua   or   lua tests/canvas_tools.lua
 
-local L = dofile((debug.getinfo(1, "S").source:match("^@(.*)/[^/]*$") or ".") .. "/canvas_lib.lua")
+local L = dofile((debug.getinfo(1, "S").source:match("^@(.*)/[^/]*$") or ".") .. "/lib.lua")
 package.path = L.ROOT .. "/hosts/?.lua;" .. L.ROOT .. "/tests/?.lua;" .. package.path
 local build = jit and "luajit" or (_VERSION == "Lua 5.5" and "lua" or nil)
 if build then package.cpath = L.ROOT .. "/build/clay/" .. build .. "/?.so;" .. package.cpath end
 
 local K = require("fake_koreader").install()
-package.preload["logger"] = function() return { info = function() end, dbg = function() end, warn = function() end } end
-package.preload["ffi/blitbuffer"] = function()
-  local BB = { TYPE_BB8 = 8, COLOR_WHITE = 0xFF, COLOR_BLACK = 0 }
-  function BB.new(w, h, t)
-    return { w = w, h = h, t = t, getWidth = function(s) return s.w end, getHeight = function(s) return s.h end,
-      fill = function() end, paintRect = function() end, blitFrom = function() end, free = function() end }
-  end
-  return BB
-end
-package.preload["datastorage"] = function() return { getDataDir = function() return "/tmp" end } end
-package.preload["ui/geometry"] = function() return { new = function(_, t) return t end } end
-package.preload["device"] = function()
-  return { screen = { DEVICE_ROTATED_UPRIGHT = 0, getTouchRotation = function() return 0 end,
-    bb = { paintRect = function() end } } }
-end
-package.preload["koreader.paper_app"] = function() return { SCALE = 1.0, SPACE = 0.85, CHROME = 0.85, STATUS = 0.75 } end
 
 local openui = require("openui")
 local json, js = openui.json, openui.js
 local S = require("eink.canvas.scene")
-local C = require("eink.canvas.camera")
 local G = require("eink.canvas.geom")
 local doc = require("koreader.doc")
 local kpen = require("koreader.pen")
 local card = require("koreader.canvas.card")
-local cache = require("koreader.canvas.cache")
-local store = require("koreader.canvas.store")
-local live = require("koreader.canvas.live")
-local answers = require("koreader.canvas.answers")
 local tools = require("koreader.canvas.tools")
+local fake_host = require("fake_canvas_host")
 
 local T = L.suite("canvas_tools")
 local ok = T.ok
@@ -74,65 +58,8 @@ local function read(path)
 end
 local lib = assert(openui.library(read("examples/library/openui-chat.json")))
 
-local function memfs()
-  local files = {}
-  return {
-    read = function(path) return files[path] end,
-    write = function(path, data) files[path] = data; return true end,
-    remove = function(path) files[path] = nil; return true end,
-    rename = function(a, b) files[b], files[a] = files[a], nil; return true end,
-    mkdir = function() return true end,
-    list = function() return {} end,
-  }
-end
-
--- A canvas app with only what tools.lua, live.lua and answers.lua use.
-local function make_host()
-  K.reset()
-  local host = { closed = false, answer_of = {}, logs = {}, redraws = {}, changed = {}, spins = {} }
-  host.store = store.open{ dir = "/c", fs = memfs(), schedule = function() end, unschedule = function() end,
-    clock = function() return 0 end }
-  host.library = lib
-  host.vrect = { x = 0, y = 96, w = 1264, h = 1504 }
-  host.cam = C.new{ x = 0, y = 0, w = 1264, h = 1504, ox = 0, oy = 96 }
-  host.settings = { autoAsk = function() return false end, bridgeUrl = function() return "http://b:1" end }
-  host.pen = kpen.new{ widget = host, paint_kept = false }
-  host.cache = cache.new{ render = function(c) return card.render(c, lib, host.store.scene, host.live:sheetOf(c.id)) end }
-  host.live = live.new{ host = host }
-  host.tools = tools.new{ host = host }
-  host.tools:hookPen(host.pen)
-  host.answers = answers.new{ host = host }
-  function host:log(...)
-    local parts = {}
-    for i = 1, select("#", ...) do parts[i] = tostring((select(i, ...))) end
-    self.logs[#self.logs + 1] = table.concat(parts, " ")
-  end
-  function host:warn(...) self:log("WARN", ...) end
-  function host:redraw(cr, kind) self.redraws[#self.redraws + 1] = { cr = cr, kind = kind } end
-  -- As koreader.canvas.app cardsMoved: saved, their answer regions found again.
-  function host:cardsMoved(ids)
-    self.moved = self.moved or {}
-    self.moved[#self.moved + 1] = table.concat(ids, ",")
-    self.store:changed(nil, self.cam)
-    self.live:moved(ids)
-  end
-  function host:dirtyStatus() end
-  function host:cardPNG(id) return "PNG:" .. tostring(id) end
-  function host:hostEvent() end
-  function host:mayPress() return true end
-  function host:cardChanged(id, kind)
-    self.changed[#self.changed + 1] = kind or "-"
-    self.live:sync(id)
-  end
-  function host:wrote() end
-  function host:answerOf(answer, id) self.answer_of[answer] = id end
-  function host:noteAsk(id) self.asked = id end
-  function host:spinStart() end
-  function host:spinStop() end
-  function host:spinning() return false end
-  host.answers:start()
-  return host, K.streams.listen.opts
-end
+-- A canvas app with only what tools.lua, live.lua and answers.lua use (tests/fake_canvas_host.lua).
+local function make_host() return fake_host.new{ library = lib, tools = true } end
 
 -- Two words of handwriting on one line (strokes card-local, in writing order).
 local function word(x0, y0, w)
@@ -408,6 +335,51 @@ do -- view: the cards, their word ids and marks
   local pb = S.get(host.store.scene, "ink-v").pb
   ok("view of one card: its paint box with a margin", v and get(get(v, "view"), "x") == floor(pb.x - tools.VIEW_PAD)
     and get(get(v, "view"), "w") == math.ceil(pb.w + 2 * tools.VIEW_PAD))
+end
+
+do -- the requests: through the listen as ops, to the app's banner (user, 14 Dec)
+  local host, listen = make_host()
+  local asked = {}
+  function host:askClear(o) asked[#asked + 1] = { "clear", o }; return true end
+  function host:askDelete(ids, why, o) asked[#asked + 1] = { "remove", o, ids, why }; return true end
+  ink_card(host, "ink-1", 40, 200)
+  host.store:addCard{ id = "ans-1", kind = "claude", text = "root = Card([])", done = true, x = 700, y = 200,
+    w = 320, h = 120, from = "ink-1", size = { min_w = 320, max_w = 800 } }
+  local pages = #host.store.scene.cards
+  op(listen, "k-o20", "clear", nil, { '{"wa', 'it":30}' })
+  ok("clear: nothing asked before the op is whole", #asked == 0)
+  listen.on_page_done("k-o20")
+  ok("clear: the app's Clear is asked, with the op's wait", asked[1] and asked[1][1] == "clear"
+    and asked[1][2].wait == 30 and asked[1][2].by == "claude")
+  local n0 = #K.streams.pushes
+  asked[1][2].done("kept")
+  local r = pushes("/kobo/op", n0)
+  ok("clear: the user's choice goes to the bridge", #r == 1 and get(r[1], "op") == "k-o20" and get(r[1], "choice") == "kept")
+  op(listen, "k-o21", "remove", nil, { '{"cards":["ans-1","ink-1"],"wait":99999}' })
+  listen.on_page_done("k-o21")
+  ok("remove: only Claude's answer is asked about, the wait clamped", asked[2] and asked[2][1] == "remove"
+    and table.concat(asked[2][3], ",") == "ans-1" and asked[2][4] == "claude" and asked[2][2].wait == tools.ASK_WAIT_MAX)
+  n0 = #K.streams.pushes
+  asked[2][2].done("removed", { "ans-1" })
+  r = pushes("/kobo/op", n0)
+  local refused = r[1] and get(r[1], "refused")
+  ok("remove: removed and refused go to the bridge", #r == 1 and get(r[1], "choice") == "removed"
+    and get(r[1], "removed")[1] == "ans-1" and refused and #refused == 1 and get(refused[1], "id") == "ink-1", #r)
+  op(listen, "k-o22", "remove", nil, { '{}' })
+  listen.on_page_done("k-o22")
+  ok("remove of nothing: refused at once, nothing asked", #asked == 2)
+  n0 = #K.streams.pushes
+  op(listen, "k-o23", "bogus", nil, { "{}" })
+  listen.on_page_done("k-o23")
+  r = pushes("/kobo/op", n0)
+  ok("an op the tablet does not know: reported, never a page", #r == 1 and tostring(get(r[1], "error")):find("bogus") ~= nil
+    and #host.store.scene.cards == pages)
+  host.askClear = function() return false end
+  n0 = #K.streams.pushes
+  op(listen, "k-o24", "clear", nil, {})
+  listen.on_page_done("k-o24")
+  r = pushes("/kobo/op", n0)
+  ok("clear while another question is up: the bridge hears why", #r == 1 and get(r[1], "error") == tools.BUSY)
 end
 
 do -- an agent's new card: place and layout

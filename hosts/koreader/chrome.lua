@@ -50,11 +50,18 @@ local Chrome = {}
 Chrome.__index = Chrome
 
 local function inside(p, r) return p.x >= r.x and p.x < r.x + r.w and p.y >= r.y and p.y < r.y + r.h end
-M.inside = inside
 
 M.HEADER_TOP = T.space.xs -- px above the header's title (was the page margin 48, then 24)
 M.HEADER_BELOW = T.space.xs -- px between the title and the header rule
 M.STATUS_BOTTOM = T.space.xs -- px below the status line (was the page margin, 48)
+M.MAX_STATUS_ERROR = 90 -- characters of an error shown in the status line
+
+--- An error message cut to MAX_STATUS_ERROR characters for the status line.
+function M.clip_status(message)
+  message = tostring(message)
+  if #message > M.MAX_STATUS_ERROR then message = message:sub(1, M.MAX_STATUS_ERROR) .. "..." end
+  return message
+end
 
 function M.new(opts)
   local self = setmetatable({}, Chrome)
@@ -73,8 +80,7 @@ function Chrome:layout(W, H)
   self.W, self.H = W, H
   local M_ = T.space.l
   self.M = M_
-  paint.scale = self.scale
-  local lh = paint.line_height("label")
+  local lh = paint.with_scale(self.scale, paint.line_height, "label")
   local top = M.HEADER_TOP
   self.top = top
   self.header = { x = 0, y = 0, w = W - 3 * M_, h = top + lh + M.HEADER_BELOW }
@@ -83,14 +89,12 @@ function Chrome:layout(W, H)
   self.next_box = { x = self.close.x - T.space.m - 2 * lh, y = 0, w = 2 * lh, h = self.header.h }
   self.prev_box = { x = self.next_box.x - 2 * lh, y = 0, w = 2 * lh, h = self.next_box.h }
   if self.opts.clear then
-    local tw = paint.text_width(M.CLEAR_LABEL, "label")
+    local tw = paint.with_scale(self.scale, paint.text_width, M.CLEAR_LABEL, "label")
     local w = tw + 2 * T.space.s
     self.clear_box = { x = self.close.x - T.space.l - w, y = 0, w = w, h = self.header.h, tw = tw }
   end
   local content_top = self.header.h + T.space.m
-  paint.scale = self.status_scale
-  local dlh = paint.line_height("data")
-  paint.scale = 1
+  local dlh = paint.with_scale(self.status_scale, paint.line_height, "data")
   self.status = { x = 0, y = H - M.STATUS_BOTTOM - dlh, w = W, h = dlh + M.STATUS_BOTTOM }
   self.frame = { M = M_, top = content_top, bottom = self.status.y - T.space.s, width = W - 2 * M_ }
   return self.frame
@@ -199,9 +203,8 @@ end
 
 -- Painting -------------------------------------------------------------------------
 
-function Chrome:paintHeader(bb, x, y)
+local function paint_header(self, bb, x, y)
   local M_, W = self.M, self.W
-  paint.scale = self.scale
   local title = self.opts.title and self.opts.title() or ""
   if self.opts.pages then
     local current, count = self.opts.pages()
@@ -209,12 +212,8 @@ function Chrome:paintHeader(bb, x, y)
     local st, lh = T.style("mark"), self.close.h
     local cy, r = self.top + lh / 2, lh * 0.32
     local function chevron(cx, dir, seed)
-      for _, pts in ipairs(hand.line(cx + dir * r, cy - r, cx - dir * r, cy, st, seed)) do
-        paint.stroke(bb, x, y, pts, T.pen.medium)
-      end
-      for _, pts in ipairs(hand.line(cx - dir * r, cy, cx + dir * r, cy + r, st, seed + 1)) do
-        paint.stroke(bb, x, y, pts, T.pen.medium)
-      end
+      paint.strokes(bb, x, y, hand.line(cx + dir * r, cy - r, cx - dir * r, cy, st, seed), T.pen.medium)
+      paint.strokes(bb, x, y, hand.line(cx - dir * r, cy, cx + dir * r, cy + r, st, seed + 1), T.pen.medium)
     end
     local pb, nb = self.prev_box, self.next_box
     if current > 1 then chevron(pb.x + pb.w / 2, 1, 31) end
@@ -222,8 +221,8 @@ function Chrome:paintHeader(bb, x, y)
     if current < count then
       chevron(nx, -1, 33)
     else
-      for _, pts in ipairs(hand.line(nx - r, cy, nx + r, cy, st, 35)) do paint.stroke(bb, x, y, pts, T.pen.medium) end
-      for _, pts in ipairs(hand.line(nx, cy - r, nx, cy + r, st, 36)) do paint.stroke(bb, x, y, pts, T.pen.medium) end
+      paint.strokes(bb, x, y, hand.line(nx - r, cy, nx + r, cy, st, 35), T.pen.medium)
+      paint.strokes(bb, x, y, hand.line(nx, cy - r, nx, cy + r, st, 36), T.pen.medium)
     end
   end
   paint.text(bb, x, y, { text = title, x = M_, y = self.top, role = "label" })
@@ -232,27 +231,21 @@ function Chrome:paintHeader(bb, x, y)
     -- "Clear", in a rough box like the question's buttons.
     local lh = self.close.h
     local bx, by, bw, bh = cb.x, self.top - T.space.xs, cb.w, lh + 2 * T.space.xs
-    for _, pts in ipairs(hand.box(bx, by, bw, bh, T.style("mark"), 41)) do paint.stroke(bb, x, y, pts, T.pen.medium) end
+    paint.strokes(bb, x, y, hand.box(bx, by, bw, bh, T.style("mark"), 41), T.pen.medium)
     paint.text(bb, x, y, { text = M.CLEAR_LABEL, x = cb.x + (cb.w - cb.tw) / 2, y = self.top, role = "label" })
   end
-  for _, pts in ipairs(hand.cross(self.close.x, self.close.y, self.close.w * 0.7, T.style("mark"), 11)) do
-    paint.stroke(bb, x, y, pts, T.pen.medium)
-  end
+  paint.strokes(bb, x, y, hand.cross(self.close.x, self.close.y, self.close.w * 0.7, T.style("mark"), 11), T.pen.medium)
   local ry = self.header.h
-  for _, pts in ipairs(hand.line(M_, ry, W - M_, ry, T.style("rule"), 12)) do
-    paint.stroke(bb, x, y, pts, T.pen.fine)
-  end
-  paint.scale = 1
+  paint.strokes(bb, x, y, hand.line(M_, ry, W - M_, ry, T.style("rule"), 12), T.pen.fine)
 end
+
+function Chrome:paintHeader(bb, x, y) paint.with_scale(self.scale, paint_header, self, bb, x, y) end
 
 function Chrome:paintStatus(bb, x, y)
   local M_, W, s = self.M, self.W, self.status
-  for _, pts in ipairs(hand.line(M_, s.y - T.space.xs, W - M_, s.y - T.space.xs, T.style("rule"), 13)) do
-    paint.stroke(bb, x, y, pts, T.pen.fine)
-  end
-  paint.scale = self.status_scale
-  paint.text(bb, x, y, { text = self.opts.status and self.opts.status() or "", x = M_, y = s.y, role = "data" })
-  paint.scale = 1
+  paint.strokes(bb, x, y, hand.line(M_, s.y - T.space.xs, W - M_, s.y - T.space.xs, T.style("rule"), 13), T.pen.fine)
+  paint.with_scale(self.status_scale, paint.text, bb, x, y,
+    { text = self.opts.status and self.opts.status() or "", x = M_, y = s.y, role = "data" })
 end
 
 function Chrome:paintOver(bb, x, y)
@@ -261,15 +254,13 @@ function Chrome:paintOver(bb, x, y)
   local Blitbuffer = require("ffi/blitbuffer")
   local M_, b = self.M, q.box
   bb:paintRect(x + b.x, y + b.y, b.w, b.h, Blitbuffer.COLOR_WHITE)
-  for _, pts in ipairs(hand.box(b.x, b.y, b.w, b.h, T.style("frame"), 51)) do paint.stroke(bb, x, y, pts, T.pen.medium) end
+  paint.strokes(bb, x, y, hand.box(b.x, b.y, b.w, b.h, T.style("frame"), 51), T.pen.medium)
   paint.text(bb, x, y, { text = q.text, x = b.x + M_, y = b.y + M_, role = "prose" })
   if q.note then
     paint.text(bb, x, y, { text = q.note, x = b.x + M_, y = b.y + M_ + q.plh + T.space.s, role = "label" })
   end
   for i, r in ipairs({ q.yes, q.no }) do
-    for _, pts in ipairs(hand.box(r.x, r.y, r.w, r.h, T.style("mark"), 52 + i)) do
-      paint.stroke(bb, x, y, pts, T.pen.medium)
-    end
+    paint.strokes(bb, x, y, hand.box(r.x, r.y, r.w, r.h, T.style("mark"), 52 + i), T.pen.medium)
     local tw = paint.text_width(r.label, "label")
     paint.text(bb, x, y, { text = r.label, x = r.x + (r.w - tw) / 2, y = r.y + T.space.s, role = "label" })
   end

@@ -17,9 +17,15 @@ canvas:
   - drawing: what a sheet would refresh, the canvas draws again: the card's
     bitmap is rendered from the sheet (card.layout_sheet), the view is
     composed and the refresh planner refreshes the old and new paint box
-    ("stream": ui). The sheet's pen scribble (Claude is writing, the reading
-    sign) is an overlay the app draws over the view (paintOverlay), stepped
-    with "fast" refreshes of its box only;
+    ("stream": ui). The sheet's pen scribble (the reading sign) is an
+    overlay the app draws over the view (paintOverlay), stepped with
+    "fast" refreshes of its box only;
+  - waiting dots: while a card streams (an answer, or an edit drawn as it
+    comes), the parts still to come draw nothing (eink.box placeholders)
+    and the app shows its waiting dots at the first of them, where the next
+    text goes (dots, after every batch and at each of the dots' steps);
+    they are the only sign: the sheet's "Claude is writing" pen scribble is
+    off on the canvas (sheet writing_sign; user, 15 Dec);
   - an answer's place: the reading sign shows in the region the answer will
     go to (eink.canvas.place regions and choose, beside the writing first),
     computed once per ask (region);
@@ -33,8 +39,11 @@ canvas:
     L:activate(id)         -- the pen writes on card id (nil: empty canvas)
     L:sheetOf(id)          -- its sheet, or nil when it is not live
     L:sync(id)             -- the card drawn again from its sheet, refreshed
+    L:turned(id)           -- the same after a tab, slide or fold turned (sheet
+                           -- S.turned): the cards below follow its new height
     L:region(id)           -- where an answer to card id goes (cached per ask)
     L:moved(ids)           -- cards ids moved or turned: their regions are found again
+    L:dots(id)             -- card id's waiting dots started, moved or stopped (host dotsAt, dotsStop)
     L:paintOverlay(bb, x, y)
     L:updateReading()      -- every live sheet's reading sign
     L:close(id), L:closeAll()
@@ -42,21 +51,19 @@ canvas:
 `host` is the canvas app (koreader.canvas.app): store, scene, cam, viewer,
 cache, library, pen, remote, settings, and the methods redraw(canvas rect,
 kind), dirtyStatus(), cardPNG(id), hostEvent(id, ev), mayPress(id),
-cardChanged(id, kind), wrote(id), answerOf(answer id, card id), noteAsk(id,
-ev), log(...).
+cardChanged(id, kind), wrote(id, w), answerOf(answer id, card id), noteAsk(id,
+ev, replace), answers (its replaceOf(id)), dotsAt(id, canvas box, line height), dotsStop(id), log(...).
 ]]
 
-local T = require("eink.tokens")
-local hand = require("eink.hand")
 local G = require("eink.canvas.geom")
 local C = require("eink.canvas.camera")
 local S = require("eink.canvas.scene")
 local P = require("eink.canvas.place")
 local kpen = require("koreader.pen")
-local paint = require("koreader.paint")
 local sheet = require("koreader.sheet")
 local asker = require("koreader.asker")
 local card = require("koreader.canvas.card")
+local SP = require("eink.canvas.spinner")
 
 local floor, max = math.floor, math.max
 
@@ -64,9 +71,9 @@ local M = {}
 
 M.MAX = 8                     -- live sheets kept; idle ones beyond are closed
 M.BOTTOM = S.LIMITS.card_h    -- a card's sheet has no page end
-M.RESEND = 30                 -- s: a press on a card waits this long before it may go again
 M.SIGN = { w = 170, h = 70 }  -- px: the pen scribble's box (koreader.sheet penRect)
 M.SIGN_INSET = 16             -- px: the reading sign's place inside an answer's region
+M.TURN_FLASH = 0.5            -- share of the view the cards a turn moved may cover before its refresh flashes
 
 local now = sheet.now
 
@@ -108,13 +115,14 @@ local function adapter(self, e)
   function A.updateReading() self:updateReading() end
   function A.pressSent()
     local p = e.sheet.record
-    return p ~= nil and p.sent_at ~= nil and now() - p.sent_at < M.RESEND
+    return p ~= nil and asker.sent_recently(p.sent_at)
   end
   function A.noteSent(_, page)
     page.sent_at = now()
     host.store:changed(page)
   end
-  function A.noteAsk(_, ev) host:noteAsk(e.id, ev) end
+  function A.noteAsk(_, ev, replace) host:noteAsk(e.id, ev, replace) end
+  function A.replaceOf() return host.answers:replaceOf(e.id) end
   function A.noteFailed(_, page, message)
     page.sent_at = nil
     host.hint = "Claude could not answer: " .. tostring(message):sub(1, 90)
@@ -158,7 +166,7 @@ local function surface(self, e)
         host:cardChanged(e.id, data)
       elseif kind == "wrote" then
         e.region = nil
-        host:wrote(e.id)
+        host:wrote(e.id, data)
       elseif kind == "gesture" then
         if host.remote then host.remote:sendGesture(data.action, data.g, e.id) end
       elseif kind == "reading" then
@@ -167,6 +175,9 @@ local function surface(self, e)
     end,
     may_press = function() return host:mayPress(e.id) end,
     modal = function() return false end,
+    -- After every batch, before its refresh: the dots leave the place new text took.
+    relayout = function() self:dots(e.id) end,
+    turned = function() self:turned(e.id) end,
   }
 end
 
@@ -188,6 +199,7 @@ function Live:get(id, streaming)
     library = host.library, scale = card.SCALE, space = card.SPACE,
     x = 0, top = 0, width = card.width(c), bottom = M.BOTTOM,
     pen = e.store, record = nil, surface = surface(self, e),
+    writing_sign = false, -- the waiting dots are the only sign that Claude writes (user, 15 Dec)
     log = function(...) host:log(...) end,
     place = function(sh, root)
       local cc = S.get(self:scene(), id) or c
@@ -218,7 +230,8 @@ function Live:get(id, streaming)
   end
   self.entries[id] = e
   s:open(c.page, streaming == true)
-  e.asker = asker.new{ app = adapter(self, e), sheet = s, auto = host.settings:autoAsk(), canvas = true,
+  e.asker = asker.new{ app = adapter(self, e), sheet = s, auto = host.settings:autoAsk(),
+    trigger = host.settings:answerWhen(), canvas = true,
     log = function(...) host:log(...) end }
   -- The room an answer has: the region it goes to (the canvas has no page end).
   e.asker.spaceLeft = function() return self:space(id) end
@@ -298,13 +311,11 @@ function Live:activate(id)
   end
 end
 
---- Card id drawn again from its sheet (when it is live) and refreshed:
---- the old and the new paint box, so a card that grew or shrank leaves
---- nothing behind.
-function Live:sync(id)
-  local scene = self:scene()
-  local c = S.get(scene, id)
-  if not c then return end
+-- Card id drawn again, from its sheet when it is live: returns its paint
+-- box before and the card, or nil when it is not on the canvas.
+local function render(self, id)
+  local c = S.get(self:scene(), id)
+  if not c then return nil end
   local e = self.entries[id]
   if e then e.sheet:stash() end
   local before = G.copy(c.pb)
@@ -312,7 +323,60 @@ function Live:sync(id)
   local host = self.host
   local bb, why = host.cache:render(c)
   if not bb then host:log("card", id, "could not be drawn:", why) end
-  host:redraw(G.union(before, c.pb), "stream")
+  return before, c
+end
+
+--- Card id drawn again from its sheet (when it is live) and refreshed:
+--- the old and the new paint box, so a card that grew or shrank leaves
+--- nothing behind.
+function Live:sync(id)
+  local before, c = render(self, id)
+  if before then self.host:redraw(G.union(before, c.pb), "stream") end
+end
+
+--- Card id's sheet turned a tab, a carousel slide or a fold (koreader.sheet
+--- S.turned; user, 15 Dec): the card is drawn again, and the cards below
+--- follow its new height at once: pushed down as when an answer grows (D5,
+--- eink.canvas.place push_down), or pulled back up by the height it lost
+--- (pull_up), never into another card. One refresh covers the card and the
+--- cards that moved: the settle mode's flash ("flash", as after a drop or
+--- a delete) when they cover more than TURN_FLASH of the view, else "ui".
+function Live:turned(id)
+  local before, c = render(self, id)
+  if not before then return end
+  local scene, host = self:scene(), self.host
+  local old, now_bottom = before.y + before.h, c.pb.y + c.pb.h
+  local plan = {}
+  if now_bottom > old then
+    plan = P.push_down(scene, id, old)
+  elseif now_bottom < old then
+    plan = P.pull_up(scene, id, old)
+  end
+  local n, ids, moved = P.apply(scene, plan)
+  local kind = "ui"
+  if n > 0 then
+    host:cardsMoved(ids)
+    host:log(string.format("card %s turned: %d cards below moved (first by %d px)", id, n, plan[1].dy))
+    local view = C.view(host.cam)
+    local seen = G.intersect(moved, view)
+    if seen and seen.w * seen.h > M.TURN_FLASH * view.w * view.h then kind = "flash" end
+  end
+  self:dots(id)
+  host:redraw(G.union(G.union(before, c.pb), moved), kind)
+end
+
+--- Card id's waiting dots (the host's dotsAt, dotsStop): while its sheet
+--- streams, at the first placeholder of what it shows (eink.canvas.spinner
+--- next_spot: where the next text goes), in canvas coordinates, sized to
+--- the sheet's body text; none when its stream ended (the last batch) or
+--- was cut, nothing waits, the card is tilted, or it is not live.
+function Live:dots(id)
+  local host = self.host
+  local e = self.entries[id]
+  local c = S.get(self:scene(), id)
+  local spot = e and e.sheet.writing and c and not G.tilted(c) and SP.next_spot(e.sheet.view.items)
+  if not spot then return host:dotsStop(id) end
+  host:dotsAt(id, to_canvas(c, spot), e.sheet:lineHeight("prose"))
 end
 
 --- The pen scribbles of the live sheets (Claude is writing, the reading
@@ -323,15 +387,12 @@ function Live:paintOverlay(bb, x, y)
   for id, e in pairs(self.entries) do
     local s = e.sheet
     local c = S.get(self:scene(), id)
-    if c and (s.writing or s.reading) and s.pen_rect and s.pen_step > 0 then
-      local r = s.pen_rect
+    local r = s:penShown()
+    if c and r then
       local sx, sy = C.to_screen(cam, c.x + r.x, c.y + r.y)
       -- Only when the whole scribble is in the view (it must not touch the header or the status line).
       if sx >= v.x and sx + r.w <= v.x + v.w and sy >= v.y and sy + r.h <= v.y + v.h then
-        local ox, oy = x + floor(sx - r.x + 0.5), y + floor(sy - r.y + 0.5)
-        for _, pts in ipairs(hand.scribble(r.x + 8, r.y + 8, r.w - 16, r.h - 16, s.pen_step, T.batch.pen_steps, 21)) do
-          paint.stroke(bb, ox, oy, pts, T.pen.medium)
-        end
+        s:paintPen(bb, x + floor(sx - r.x + 0.5), y + floor(sy - r.y + 0.5))
       end
     end
   end
@@ -352,6 +413,7 @@ function Live:close(id)
   e.sheet:close()
   if e.asker then e.asker:close() end
   self.entries[id] = nil
+  self.host:dotsStop(id)
 end
 
 function Live:closeAll()

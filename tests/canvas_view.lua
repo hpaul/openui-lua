@@ -12,7 +12,7 @@
 --
 -- Usage: luajit tests/canvas_view.lua   or   lua tests/canvas_view.lua
 
-local L = dofile((debug.getinfo(1, "S").source:match("^@(.*)/[^/]*$") or ".") .. "/canvas_lib.lua")
+local L = dofile((debug.getinfo(1, "S").source:match("^@(.*)/[^/]*$") or ".") .. "/lib.lua")
 package.path = L.ROOT .. "/hosts/?.lua;" .. package.path
 
 local S = require("eink.canvas.scene")
@@ -29,51 +29,9 @@ local input = require("koreader.canvas.input")
 local T = L.suite("canvas_view")
 local ok = T.ok
 
--- Fake bitmaps: whole-number pixels, 0 is paper. -----------------------------------------
+-- Fake bitmaps (tests/lib.lua): whole-number pixels, 0 is paper. -----------------------
 
-local FB = { COLOR_WHITE = 0, TYPE_BB8 = "bb8", live = 0 }
-local BBm = {}
-BBm.__index = BBm
-function FB.new(w, h, ty)
-  local b = setmetatable({ w = w, h = h, type = ty, px = {} }, BBm)
-  for i = 1, w * h do b.px[i] = 0 end
-  FB.live = FB.live + 1
-  return b
-end
-function FB.Color8(v) return 1000000 + v end
-function BBm:getWidth() return self.w end
-function BBm:getHeight() return self.h end
-function BBm:free()
-  if not self.freed then FB.live = FB.live - 1 end
-  self.freed = true
-end
-function BBm:get(x, y) return self.px[y * self.w + x + 1] end
-function BBm:fill(c) for i = 1, self.w * self.h do self.px[i] = c end end
-function BBm:paintRect(x, y, w, h, c)
-  local x0, y0 = math.max(0, x), math.max(0, y)
-  local x1, y1 = math.min(self.w, x + w), math.min(self.h, y + h)
-  for yy = y0, y1 - 1 do
-    local row = yy * self.w + 1
-    for xx = x0, x1 - 1 do self.px[row + xx] = c end
-  end
-end
-local function clip(len, d, s, dsize, ssize)
-  if d < 0 then s = s - d; len = len + d; d = 0 end
-  if s < 0 then d = d - s; len = len + s; s = 0 end
-  len = math.min(len, dsize - d, ssize - s)
-  return len, d, s
-end
-function BBm:blitFrom(src, dx, dy, sx, sy, w, h)
-  assert(src ~= self, "a blit onto itself")
-  assert(not src.freed and not self.freed, "a freed bitmap")
-  w, dx, sx = clip(w, dx, sx, self.w, src.w)
-  h, dy, sy = clip(h, dy, sy, self.h, src.h)
-  if w <= 0 or h <= 0 then return end
-  for yy = 0, h - 1 do
-    local drow, srow = (dy + yy) * self.w + dx + 1, (sy + yy) * src.w + sx + 1
-    for xx = 0, w - 1 do self.px[drow + xx] = src.px[srow + xx] end
-  end
-end
+local FB = L.fake_bitmaps()
 
 -- A card's pixels: unique per card and per local point, never paper.
 local index_of = {}

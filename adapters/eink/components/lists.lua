@@ -8,28 +8,17 @@ wraps; the paint draws with the same hand shapes and seeds as before.
 Pure Lua: no host calls, no globals.
 ]]
 
+local js = require("openui.js")
 local T = require("eink.tokens")
 local hand = require("eink.hand")
 local D = require("eink.draw")
 
 local str, filled, strings, seed = D.str, D.filled, D.strings, D.seed
-local strokes, text_line, centred = D.strokes, D.text_line, D.centred
+local strokes, text_line, text_ops, centred = D.strokes, D.text_line, D.text_ops, D.centred
 local ring, ink_dot = D.ring, D.ink_dot
 local max, floor = math.max, math.floor
 
 local H = {}
-
-local function text_ops(ops, lines, role, bold)
-  for _, l in ipairs(lines) do
-    ops[#ops + 1] = { op = "text", text = l.text, x = l.x, y = l.y, role = role, bold = bold }
-  end
-end
-
-local function fill(c)
-  local w = c:w()
-  if w[1] == "fit" then return { "grow" } end
-  return w
-end
 
 local function steps_of(node)
   local items = {}
@@ -110,7 +99,7 @@ H.Steps = {
     c.st.steps_down = c.st.steps_down or {}
     c.st.steps_down[node.id] = widths == nil
     if not widths then
-      c:open(node.id, { dir = "col", gap = c.sp.s, w = fill(c), h = c:h() })
+      c:open(node.id, { dir = "col", gap = c.sp.s, w = c:fill_w(), h = c:h() })
       for i, it in ipairs(items) do
         c:open(node.id .. ":s" .. i, { dir = "row", gap = c.sp.s, w = { "grow" } })
         c:leaf(node.id .. ":c" .. i, { w = { "fixed", d }, h = { "fixed", d } })
@@ -124,7 +113,7 @@ H.Steps = {
       c:close()
       return true
     end
-    c:open(node.id, { dir = "row", w = fill(c), h = c:h() })
+    c:open(node.id, { dir = "row", w = c:fill_w(), h = c:h() })
     for i, it in ipairs(items) do
       c:open(node.id .. ":s" .. i, { dir = "col", ax = "center", w = { "fixed", widths[i] } })
       c:leaf(node.id .. ":c" .. i, { w = { "fixed", d }, h = { "fixed", d } })
@@ -256,7 +245,7 @@ H.Table = {
     local widths = H.table_widths(c, cols, w)
     local pad, xs = c.sp.s, c.sp.xs
     local id = node.id
-    c:open(id, { dir = "col", pad = { 0, xs, 0, c.sp.s }, w = fill(c), h = c:h() })
+    c:open(id, { dir = "col", pad = { 0, xs, 0, c.sp.s }, w = c:fill_w(), h = c:h() })
     c:open(id .. ":h", { dir = "row" })
     for ci, col in ipairs(cols) do
       c:open(nil, { dir = "col", pad = { pad, 0, pad, 0 }, w = { "fixed", widths[ci] } })
@@ -315,7 +304,7 @@ local ARROW = 44
 
 H.FollowUpBlock = {
   declare = function(c, node)
-    c:open(node.id, { dir = "col", gap = c.sp.xs, w = fill(c), h = c:h() })
+    c:open(node.id, { dir = "col", gap = c.sp.xs, w = c:fill_w(), h = c:h() })
     for _, it in ipairs(node.children) do
       if it.type == "FollowUpItem" then
         c:open(it.id, { dir = "row", w = { "grow" } })
@@ -373,13 +362,26 @@ local function action_fits(env, sp, last, act, right)
   return ax + env.text_width(act, "label", true) <= right, ax
 end
 
---- A list with numbers or hand dots; an item's action label is an
---- underlined word at the end, tapped to run the item's action.
+--- Whether ListItem `it` has an action (the reference ListBlock: "When
+--- action is provided, the item becomes clickable").
+local function has_action(it)
+  local a = it.props.action
+  return a ~= nil and a ~= js.null
+end
+
+--- The room of the hand chevron at the end of an item that has an action
+--- but no action label (the reference draws a chevron there too).
+local function chevron_w(sp, l) return l * 0.42 + sp.s end
+
+--- A list with numbers or hand dots. An item with an action is a press as
+--- a whole row: its action label is an underlined word at the end, and
+--- without a label a hand chevron at the row's end says it can be tapped.
+--- An action label alone (no action) stays a press, as before.
 H.ListBlock = {
   declare = function(c, node)
     local l = c:lh("label")
     local mw = marker_width(c, node, l)
-    c:open(node.id, { dir = "col", gap = c.sp.s, w = fill(c), h = c:h() })
+    c:open(node.id, { dir = "col", gap = c.sp.s, w = c:fill_w(), h = c:h() })
     for _, it in ipairs(node.children) do
       if it.type == "ListItem" then
         c:open(it.id, { dir = "row", w = { "grow" } })
@@ -410,6 +412,7 @@ H.ListBlock = {
         local sub = filled(it.props.subtitle)
         if sub then c:text(it.id .. ":sub", sub, "data", false) end
         c:close()
+        if not act and has_action(it) then c:space(chevron_w(c.sp, l), true) end
         c:close()
       end
     end
@@ -448,6 +451,14 @@ H.ListBlock = {
           local s = seed(key, "act", i)
           strokes(ops, hand.line(ax, ay + l, ax + aw, ay + l, T.style("mark"), s), T.pen.medium, s)
           tap = "press"
+        elseif has_action(it) and lines[1] then
+          local cw = l * 0.42
+          local x1 = rb.x + rb.w - (chevron_w(p.sp, l) - cw) / 2
+          local x0, cy = x1 - cw * 0.55, lines[1].y + l / 2
+          local st, s1, s2 = T.style("mark"), seed(key, "chev1", i), seed(key, "chev2", i)
+          strokes(ops, hand.line(x0, cy - cw / 2, x1, cy, st, s1), T.pen.medium, s1)
+          strokes(ops, hand.line(x1, cy, x0, cy + cw / 2, st, s2), T.pen.medium, s2)
+          tap = "press"
         end
         text_ops(ops, p:lines(it.id .. ":sub"), "data", false)
         p:add(it, rb.x, rb.y, rb.w, rb.h, ops, tap)
@@ -460,8 +471,9 @@ H.ListBlock = {
     for _, it in ipairs(node.children) do
       if it.type == "ListItem" then
         local act = str(it.props.actionLabel)
-        m = max(m, c:text_width(str(it.props.title), "label", true)
-          + (act and (c.sp.m + c:text_width(act, "label", true)) or 0),
+        local tail = act and (c.sp.m + c:text_width(act, "label", true))
+          or (has_action(it) and chevron_w(c.sp, l)) or 0
+        m = max(m, c:text_width(str(it.props.title), "label", true) + tail,
           c:text_width(filled(it.props.subtitle), "data"))
       end
     end

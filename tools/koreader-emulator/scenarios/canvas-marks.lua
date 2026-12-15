@@ -1,7 +1,7 @@
 --[[
 OpenUI canvas, phase P6: Claude's marks on the user's writing, end to end on
 a 1264x1680 screen, with a private bridge whose Claude is
-tools/bridge/test/fake-claude.ts answering every ask with
+bridge/test/fake-claude.ts answering every ask with
 canvas-marks-answer.txt (an openui-marks block, then a small answer page).
 Run it with
 
@@ -15,22 +15,46 @@ Run it with
      note "The" in free space beside the writing, a circle round w2 (a
      marks op on the ink card), then its answer page beside it;
   3. the eraser over the wavy underline takes that mark (not the ink under
-     it); the bridge gets a "mark-removed" report with the marks left.
+     it); the bridge gets a "mark-removed" report with the marks left;
+  4. an agent (test/e2e-client.ts over MCP) calls remove_cards on Claude's
+     answer and the user's ink card: the ink card is refused, the banner
+     asks "Delete this card?", a tap on Delete deletes the answer; the
+     tool's result is in mcp-remove.log;
+  5. request_clear: the header's Clear banner; a tap on Keep keeps the
+     canvas (mcp-clear.log);
+  6. the ink card is tilted; the eraser along the circle takes it (writing
+     and erasing ink stay blocked there).
 
 After each change app:check() compares the screen with the view bitmap and
 the view with a fresh compose; each must show 0 pixels differing.
 ]]
 local S = require("eink.canvas.scene")
 local C = require("eink.canvas.camera")
+local G = require("eink.canvas.geom")
+
+local here = debug.getinfo(1, "S").source:match("^@(.*)/[^/]*$") or "."
+local H = dofile(here .. "/lib/steps.lua")
+local mcp, read = H.mcp, H.read
+
+local answer -- Claude's answer card's id
+
+local function banner(app)
+  local q = app.chrome.question
+  return q and string.format("banner %q / %s / %s", q.text, q.yes.label, q.no.label) or "no banner"
+end
+local function button(which)
+  return function(app)
+    local q = app.chrome.question
+    if not q then error("no banner") end
+    local b = q[which]
+    return { math.floor(b.x + b.w / 2), math.floor(b.y + b.h / 2) }
+  end
+end
 local marks = require("eink.canvas.marks")
 
 local ink -- the ink card's id
 
-local function zigzag(x, y, w, h, n)
-  local c = {}
-  for i = 0, n do c[#c + 1] = { x + w * i / n, (i % 2 == 0) and y or (y + h) } end
-  return c
-end
+local zigzag = H.zigzag
 
 local function newest_ink(app)
   local found
@@ -54,17 +78,9 @@ local function marks_line(app)
     c.w, c.h, #(c.page.ink or {}), words, #parts, table.concat(parts, "; "))
 end
 
-local steps = {}
-local function at(t, s) s.t = t; steps[#steps + 1] = s end
-local function check(t, label) at(t, { fn = function(app) return (app:check()) end, label = label }) end
+local steps, at, check = H.timeline()
 
-at(5, { fn = function(app)
-  local b = S.bounds(app.store.scene)
-  local dy = (b.y + b.h) - (app.cam.y + 260)
-  app.viewer:panBy(0, -dy)
-  return string.format("view %d,%d %dx%d; moved the view down by %d", app.vrect.x, app.vrect.y, app.vrect.w,
-    app.vrect.h, dy)
-end })
+at(5, { fn = H.below_fixtures })
 at(7, { shot = "01-start" })
 
 -- 1. "Teh cat": two words on one line, one ink card.
@@ -94,5 +110,59 @@ end, eraser = true, step = 6, label = "eraser along the wavy underline" })
 at(26, { fn = marks_line, label = "after the eraser" })
 at(26.3, { shot = "03-erased" })
 check(26.6, "after the eraser")
-at(32, { quit = true })
+-- 4. remove_cards from an agent: the answer goes after Delete, the user's writing is refused.
+at(27, { fn = function(app)
+  for _, c in ipairs(app.store.scene.cards) do
+    if c.from == ink then answer = c.id end
+  end
+  if not answer then return "no answer card" end
+  mcp("remove_cards", '{"pages":["' .. answer .. '","' .. ink .. '"]}', "mcp-remove.log")
+  return "remove_cards " .. answer .. ", " .. ink
+end, label = "an agent asks to delete" })
+at(30, { fn = banner, label = "the delete banner" })
+at(30.3, { shot = "04-delete-asked" })
+at(31, { tap = button("yes") })
+at(34, { fn = function(app)
+  return string.format("answer %s there: %s; ink card there: %s; result: %s", tostring(answer),
+    tostring(S.get(app.store.scene, answer) ~= nil), tostring(S.get(app.store.scene, ink) ~= nil), read("mcp-remove.log"))
+end, label = "after Delete" })
+at(34.3, { shot = "05-deleted" })
+check(34.6, "after the delete")
+
+-- 5. request_clear: the header's banner; Keep.
+at(35, { fn = function() mcp("request_clear", "{}", "mcp-clear.log"); return "request_clear" end })
+at(38, { fn = banner, label = "the clear banner" })
+at(38.3, { shot = "06-clear-asked" })
+at(39, { tap = button("no") })
+at(42, { fn = function(app)
+  return string.format("%d cards; result: %s", S.count(app.store.scene), read("mcp-clear.log"))
+end, label = "after Keep" })
+check(42.3, "after Keep")
+
+-- 6. A tilted ink card: the eraser along the circle takes it.
+at(43, { fn = function(app)
+  S.rotate(app.store.scene, ink, 8)
+  app.store:changed(nil)
+  app.viewer:recompose()
+  app:dirty("full")
+  return marks_line(app)
+end, label = "tilt the ink card" })
+at(45, { pen = function(app)
+  local c = S.get(app.store.scene, ink)
+  local m
+  for _, k in ipairs(c and c.page.marks or {}) do if k.kind == "circle" then m = k end end
+  local it = m and marks.item(m)
+  if not it then error("no circle to erase") end
+  local pts = it.ops[1].pts
+  local corners = {}
+  for i = 1, #pts - 1, 8 do
+    local sx, sy = C.to_screen(app.cam, G.to_canvas(c, pts[i], pts[i + 1]))
+    corners[#corners + 1] = { math.floor(sx), math.floor(sy) }
+  end
+  return corners
+end, eraser = true, step = 6, label = "eraser along the circle on the tilted card" })
+at(48, { fn = marks_line, label = "after the eraser on the tilted card" })
+at(48.3, { shot = "07-tilted-erased" })
+check(48.6, "after the eraser on the tilted card")
+at(52, { quit = true })
 return steps

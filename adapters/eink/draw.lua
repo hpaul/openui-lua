@@ -30,7 +30,7 @@ end
 --- A prop as a finite number, or `default` when it is not one.
 local function number(v, default)
   local n = tonumber(v)
-  if n and n == n and n ~= math.huge and n ~= -math.huge then return n end
+  if js.is_finite(n) then return n end
   return default
 end
 
@@ -98,6 +98,14 @@ local function text_lines(ops, lines, x, y, lh, role, bold)
   end
 end
 
+--- Text ops for laid-out lines ({ text, x, y }, as box.lua's p:lines gives
+--- them); `color` is optional ("grey", "paper").
+local function text_ops(ops, lines, role, bold, color)
+  for _, l in ipairs(lines) do
+    ops[#ops + 1] = { op = "text", text = l.text, x = l.x, y = l.y, role = role, bold = bold, color = color }
+  end
+end
+
 --- One line of text.
 local function text_line(ops, text, x, y, role, bold)
   ops[#ops + 1] = { op = "text", text = text, x = x, y = y, role = role, bold = bold }
@@ -133,6 +141,7 @@ return {
   seed = seed,
   strokes = strokes,
   text_lines = text_lines,
+  text_ops = text_ops,
   text_line = text_line,
   centred = centred,
   lh = lh,

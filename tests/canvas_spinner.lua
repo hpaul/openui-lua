@@ -4,18 +4,14 @@
 -- word, every stroke inside the symbol's box, line boil (a new drawing every
 -- tick, the same drawing for the same tick), the word drawn the same every
 -- tick, and the timing (frames FRAME_S apart, none while busy, a give-up
--- after MAX_S, never raising on junk).
+-- after MAX_S, never raising on junk); and the waiting dots of a streaming
+-- card (written one by one, taken away from the left, no boil, a small box on
+-- the grid inside the place that waits, the spinner's timing, the first
+-- placeholder as their place).
 --
 -- Usage: luajit tests/canvas_spinner.lua   or   lua tests/canvas_spinner.lua
 
-local function script_dir()
-  local src = debug.getinfo(1, "S").source
-  local path = src:sub(1, 1) == "@" and src:sub(2) or src
-  return path:match("^(.*)/[^/]*$") or "."
-end
-package.path = script_dir() .. "/?.lua;" .. package.path
-
-local L = require("canvas_lib")
+local L = dofile((debug.getinfo(1, "S").source:match("^@(.*)/[^/]*$") or ".") .. "/lib.lua")
 local SP = require("eink.canvas.spinner")
 local T = require("eink.tokens")
 
@@ -216,6 +212,161 @@ do -- junk never raises
     ok("junk " .. tostring(j), fine)
   end
   ok("junk opts", pcall(SP.new, nil) and pcall(SP.new, 5))
+end
+
+-- The waiting dots (a streaming card's next text) ---------------------------------------------
+
+-- The dots an item draws, as a string like the frames ("·", "··", "···", " ··", "  ·", ""):
+-- the dot slots of a dots box (d.gap apart) that have ink.
+local function dots_shown(d, item)
+  local on = {}
+  for _, op in ipairs(item.ops) do
+    local sx = 0
+    for i = 1, #op.pts, 2 do sx = sx + op.pts[i] end
+    local cx = sx / (#op.pts / 2)
+    on[math.floor((cx - SP.DOTS_PAD - d.r) / d.gap + 0.5) + 1] = true
+  end
+  local s, last = "", 0
+  for i = 1, 3 do if on[i] then last = i end end
+  for i = 1, last do s = s .. (on[i] and "·" or " ") end
+  return s
+end
+
+do -- the frames: written one by one, then taken away one by one from the left; 6 frames, a 3 s loop
+  ok("six dot frames", #SP.DOTS_FRAMES == 6)
+  local d = SP.dots{ key = "ans-1", x = 40, y = 200, lh = 70 }
+  local seq = {}
+  for tick = 0, 11 do
+    d.tick = tick
+    seq[#seq + 1] = "[" .. dots_shown(d, SP.dots_item(d)) .. "]"
+  end
+  local want = "[·][··][···][ ··][  ·][][·][··][···][ ··][  ·][]"
+  ok("dots like a pen: ·, ··, ···, then away from the left", table.concat(seq) == want, table.concat(seq))
+  ok("one step every FRAME_S: a 3 s loop", SP.FRAME_S * #SP.DOTS_FRAMES == 3)
+  ok("dot frame of junk ticks", SP.dots_frame(0 / 0) == 1 and SP.dots_frame(nil) == 1 and SP.dots_frame(-1) == 6)
+end
+
+do -- calm: no boil (a frame that repeats is the same ink), and a step changes one dot only
+  local d = SP.dots{ key = "ans-calm", x = 0, y = 0, lh = 70 }
+  local function frame_ops(tick) d.tick = tick return SP.dots_item(d).ops end
+  for tick = 0, 5 do
+    ok("tick " .. tick .. " and " .. (tick + 6) .. " draw the same ink",
+      ops_digest({ ops = frame_ops(tick) }) == ops_digest({ ops = frame_ops(tick + 6) }))
+  end
+  -- Each dot drawn the same in every frame it is in.
+  local seen = {}
+  local same = true
+  for tick = 0, 5 do
+    for _, op in ipairs(frame_ops(tick)) do
+      local k = string.format("%.3f", op.pts[1])
+      local dg = ops_digest({ ops = { op } })
+      for _, v in pairs(seen) do if v.k == k and v.dg ~= dg then same = false end end
+      seen[#seen + 1] = { k = k, dg = dg }
+    end
+  end
+  ok("a dot looks the same in every frame it is in", same)
+  ok("ink only, filled dots (A2 is black and white)", (function()
+    for tick = 0, 5 do
+      for _, op in ipairs(frame_ops(tick)) do
+        if op.op ~= "fill" or op.color ~= nil then return false end
+      end
+    end
+    return true
+  end)())
+  ok("other cards draw other dots", ops_digest({ ops = frame_ops(2) }) ~= ops_digest({ ops = (function()
+    local e = SP.dots{ key = "ans-other", x = 0, y = 0, lh = 70 }
+    e.tick = 2
+    return SP.dots_item(e).ops
+  end)() }))
+end
+
+do -- the box: small, on the screen's 16 px grid, inside the place that waits, every dot inside it
+  local cam = { x = 37, y = -203, scale = 1, w = 1264, h = 1504, ox = 0, oy = 96 }
+  local worst = 0
+  for i = 1, 60 do
+    local lh = 30 + i
+    local x, y = 100 + i * 7.3, 500 + i * 11.1
+    local d = SP.dots{ key = "c" .. i, x = x, y = y, lh = lh, cam = cam }
+    local r = SP.dots_rect(d)
+    local sx, sy = r.x - cam.x + cam.ox, r.y - cam.y + cam.oy
+    ok("dots x on the grid " .. i, sx % 16 == 0, sx)
+    ok("dots y on the grid " .. i, sy % 16 == 0, sy)
+    ok("dots box on whole rows and columns " .. i, r.w % 16 == 0 and r.h % 16 == 0 and r.w <= 96 and r.h <= 48,
+      r.w .. "x" .. r.h)
+    -- A slot is a line tall and a gap more (box.lua Decl:slot): the dots stay inside it.
+    ok("inside the place that waits " .. i, r.x >= math.floor(x) and r.y >= math.floor(y)
+      and r.y + r.h <= y + lh + 16, string.format("%d,%d %dx%d in %.1f,%.1f lh %d", r.x, r.y, r.w, r.h, x, y, lh))
+    for tick = 0, 5 do
+      d.tick = tick
+      local item = SP.dots_item(d)
+      ok("item is the dots' box", item.x == 0 and item.y == 0 and item.w == d.w and item.h == d.h)
+      for _, op in ipairs(item.ops) do
+        for k = 1, #op.pts, 2 do
+          local px, py = op.pts[k], op.pts[k + 1]
+          worst = math.max(worst, -px, px - d.w, -py, py - d.h)
+        end
+      end
+    end
+  end
+  ok("every dot inside the box", worst <= 0, worst)
+  -- Sized to the body text: bigger line, bigger dots.
+  local small, big = SP.dots{ key = "s", lh = 40 }, SP.dots{ key = "s", lh = 80 }
+  ok("dots sized to the line height", big.r > small.r and big.gap > small.gap, small.r .. " " .. big.r)
+  local d = SP.dots{ key = "n", x = 10.6, y = 20.2, lh = 70 }
+  ok("no camera: whole px", d.x == 10 and d.y == math.floor(d.y))
+end
+
+do -- timing: the spinner's step (FRAME_S apart, paused while busy); a move keeps the beat
+  local d = SP.dots{ key = "t", lh = 70 }
+  SP.start(d, 50)
+  local go, nt = SP.step(d, 50.2, false)
+  ok("dots: not before FRAME_S", go == false and nt == 50.5)
+  go, nt = SP.step(d, 50.5, false)
+  ok("dots: a step at FRAME_S", go == true and d.tick == 1 and nt == 51)
+  go, nt = SP.step(d, 51, true)
+  ok("dots: busy, none", go == false and d.tick == 1 and nt == 51 + SP.PAUSE_S)
+  go = SP.step(d, 51.5, false)
+  ok("dots: resumed", go == true and d.tick == 2)
+  local m = SP.dots{ key = "t", x = 0, y = 300, lh = 70, from = d }
+  ok("moved dots keep their frame and beat", m.tick == d.tick and m.sent == d.sent and m.born == d.born)
+  ok("moved dots are at the new place", m.y > d.y)
+  ok("same place", SP.dots_same(d, 0, 0, 70) and not SP.dots_same(d, 0, 300, 70) and not SP.dots_same(d, 0, 0, 60))
+  go = SP.step(m, 50 + SP.MAX_S, false)
+  ok("dots give up after MAX_S", go == "stop")
+end
+
+do -- the next text's place: the first placeholder in the items (reading order)
+  local items = {
+    { id = "root", x = 0, y = 0, w = 400, h = 300, ops = { {} } },
+    { id = "h", x = 10, y = 10, w = 380, h = 40, ops = { {} } },
+    { id = "await:a1", placeholder = true, x = 10, y = 60, w = 380, h = 100, ops = {} },
+    { id = "await:a2", placeholder = true, x = 10, y = 170, w = 380, h = 100, ops = {} },
+  }
+  local s = SP.next_spot(items)
+  ok("the first placeholder", s and s.x == 10 and s.y == 60 and s.w == 380 and s.h == 100)
+  ok("a copy, not the item", s ~= items[3])
+  ok("none waits: nil", SP.next_spot({ items[1], items[2] }) == nil)
+  ok("no items: nil", SP.next_spot({}) == nil and SP.next_spot(nil) == nil)
+  ok("a placeholder with a junk box is passed over", SP.next_spot({ { placeholder = true, x = 0 / 0, y = 1, w = 1, h = 1 },
+    items[4] }).y == 170)
+end
+
+do -- junk never raises (dots)
+  for _, j in ipairs(L.JUNK) do
+    local fine = pcall(function()
+      local d = SP.dots{ key = j, x = j, y = j, lh = j, cam = { x = j, y = j, scale = 1 }, from = { tick = j, sent = j } }
+      SP.dots_rect(d)
+      d.tick = j
+      SP.dots_item(d)
+      SP.step(d, j, j)
+      SP.dots_same(d, j, j, j)
+      SP.dots_frame(j)
+      SP.next_spot({ { placeholder = true, x = j, y = j, w = j, h = j }, j })
+      SP.next_spot(j)
+    end)
+    ok("dots junk " .. tostring(j), fine)
+  end
+  ok("dots junk opts", pcall(SP.dots, nil) and pcall(SP.dots, 5))
 end
 
 S.done()

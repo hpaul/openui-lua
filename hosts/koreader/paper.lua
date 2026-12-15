@@ -4,9 +4,12 @@ functions the paper app drives (hosts/koreader/asker.lua, paper_app.lua):
 
     local paper = require("koreader.paper")
 
-    local a = paper.auto{ pause = 1.5, sign = 0.3 }  -- one per page on show
-    a:wrote()            -- new free ink was kept; "cancel" when an ask is
-                         -- on its way and no answer text came yet
+    local a = paper.auto{ pause = 1.5, sign = 0.3, trigger = "underline" }
+                         -- one per page on show; trigger "pause" (the default)
+                         -- or "underline" (see "Answer when I")
+    a:wrote(underline)   -- new free ink was kept (underline: it underlines the
+                         -- writing, eink.pen underline); "cancel" when an ask
+                         -- is on its way and no answer text came yet
     local act, sign = a:step(now, seen, busy)
                          -- act "ask": ask about the page now; sign: show
                          -- the reading sign (the pen scribble where the
@@ -32,8 +35,10 @@ Auto-answer (paper.auto). The user writes on the page; when the pen has
 left the screen (no pen frame at all, hovering included) for `pause`
 seconds, the page is asked about, as the Ask control did. `seen` is the time
 of the last pen frame (hosts/koreader/pen.lua, Pen:lastSeen), `now` the same
-clock. Only new free ink counts: each wrote() is one revision, and a page is
-asked about only when it has a revision newer than the last ask. If the
+clock. Only new free ink counts (handwriting in a form's field never does:
+the field's own press sends it): each wrote() is one revision, and a page is
+asked about only when it has a revision newer than the last ask, its own or
+a press's (covered(): the press sent the page with that writing). If the
 user writes again before the answer's first text, the ask is cancelled
 (wrote() says "cancel"; the host drops the request and the bridge stops
 Claude) and asked again after the next pause. While an answer is on its way
@@ -41,6 +46,18 @@ or drawn (`busy`), nothing is asked; new writing waits for the next pause
 after it. The reading sign shows `sign` seconds after the pen left, while a
 page is about to be asked or the question is on its way, so the paper reacts
 at once.
+
+Answer when I (opts.trigger, the setting koreader.settings answerWhen).
+With "pause" (the default here) the page is asked about as above. With
+"underline", pauses never ask: the user writes as long as they like, and
+only an underline (wrote(true): the host found that the new ink underlines
+the writing above it) makes the page pending; it is asked about at the next
+step() that is not busy (the pen up), without waiting for a pause, with all
+the writing so far. More writing while that ask is on its way does not
+cancel it; a new underline before the answer's first text does (wrote(true)
+says "cancel") and asks again, with the newer writing. Writing during or
+after an answer waits for the next underline; covered() and failed() work as
+in pause mode.
 
 Space left (answer_top, space_left). An answer appended to a page starts
 below the user's lowest free ink (a gap below it) and below what the page
@@ -85,6 +102,8 @@ local P = {}
 
 P.PAUSE = 1.5            -- s without any pen frame before the page is asked about
 P.SIGN = 0.3             -- s without any pen frame before the reading sign shows
+P.TRIGGERS = { pause = true, underline = true } -- what asks about new writing (see "Answer when I")
+P.TRIGGER = "pause"      -- without opts.trigger, as before the setting
 P.LIVE_TAIL = "__openui_live_tail = 0" -- ends a provisional program (see "Live edit")
 P.MORE = "continued on next page"      -- the note at the bottom of a page that continues
 P.CONTINUED = "continued"              -- the note at the top of a continuation page
@@ -101,24 +120,34 @@ Auto.__index = Auto
 
 function P.auto(opts)
   opts = opts or {}
-  return setmetatable({ pause = opts.pause or P.PAUSE, sign_after = opts.sign or P.SIGN, rev = 0, asked = 0,
-    asking = nil, sign = false }, Auto)
+  local trigger = P.TRIGGERS[opts.trigger] and opts.trigger or P.TRIGGER
+  -- due: the revision of the last underline (trigger "underline").
+  return setmetatable({ pause = opts.pause or P.PAUSE, sign_after = opts.sign or P.SIGN, trigger = trigger, rev = 0,
+    asked = 0, due = 0, asking = nil, sign = false }, Auto)
 end
 
---- New free ink was kept on the page. Returns "cancel" when an ask is on its
---- way and no answer text came yet: the host drops it, and the page is asked
---- again after the next pause.
-function Auto:wrote()
+--- New free ink was kept on the page; `underline`: it underlines the
+--- writing above it (only trigger "underline" reads it). Returns "cancel"
+--- when an ask is on its way and no answer text came yet, and this ink asks
+--- again (any writing with "pause", an underline with "underline"): the host
+--- drops it, and the page is asked again.
+function Auto:wrote(underline)
   self.rev = self.rev + 1
-  if self.asking and not self.asking.started then
+  local asks = self.trigger == "pause" or underline == true
+  if underline == true then self.due = self.rev end
+  if asks and self.asking and not self.asking.started then
     self.asking = nil
     return "cancel"
   end
   return nil
 end
 
---- True while the page has writing it was not asked about.
-function Auto:pending() return self.rev > self.asked end
+--- True while the page has writing it was not asked about (with trigger
+--- "underline": an underline it was not asked about).
+function Auto:pending()
+  if self.trigger == "underline" then return self.due > self.asked end
+  return self.rev > self.asked
+end
 
 --- The answer started: Claude writes, or an agent took the ask.
 function Auto:started()
@@ -128,6 +157,11 @@ end
 --- The ask failed before any answer. The same writing is not asked about
 --- again by itself; new writing is.
 function Auto:failed() self.asking = nil end
+
+--- The page went to Claude another way (a press on it, with its picture):
+--- the writing so far went with that ask and is not asked about by itself;
+--- newer writing is.
+function Auto:covered() self.asked = self.rev end
 
 --- The answer is whole (or the host gave up on it). step() also ends a
 --- started ask by itself once the host is no longer busy with it.
@@ -149,9 +183,9 @@ function Auto:step(now, seen, busy)
   if self.asking and self.asking.started and not busy then self.asking = nil end
   if self.asking then
     self.sign = not self.asking.started
-  elseif self:pending() and not busy and quiet >= self.sign_after then
+  elseif self:pending() and not busy and (self.trigger == "underline" or quiet >= self.sign_after) then
     self.sign = true
-    if quiet >= self.pause then
+    if self.trigger == "underline" or quiet >= self.pause then
       act = "ask"
       self.asked = self.rev
       self.asking = { rev = self.rev, started = false }

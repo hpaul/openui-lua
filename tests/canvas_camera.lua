@@ -6,14 +6,7 @@
 --
 -- Usage: luajit tests/canvas_camera.lua   or   lua tests/canvas_camera.lua
 
-local function script_dir()
-  local src = debug.getinfo(1, "S").source
-  local path = src:sub(1, 1) == "@" and src:sub(2) or src
-  return path:match("^(.*)/[^/]*$") or "."
-end
-package.path = script_dir() .. "/?.lua;" .. package.path
-
-local L = require("canvas_lib")
+local L = dofile((debug.getinfo(1, "S").source:match("^@(.*)/[^/]*$") or ".") .. "/lib.lua")
 local C = require("eink.canvas.camera")
 local G = require("eink.canvas.geom")
 
@@ -255,6 +248,12 @@ end
 
 do -- rects
   ok("union with nil", G.union(nil, { x = 1, y = 2, w = 3, h = 4 }).w == 3)
+  -- hull: like union, but a rect of no width (a vertical stroke's box) still counts.
+  local line = { x = 10, y = 0, w = 0, h = 50 }
+  local h = G.hull(line, { x = 0, y = 60, w = 5, h = 5 })
+  ok("hull keeps a rect of no width", h.x == 0 and h.y == 0 and h.w == 10 and h.h == 65)
+  local hc = G.hull(nil, line)
+  ok("hull with nil: a copy", hc ~= line and hc.x == 10 and hc.w == 0 and hc.h == 50 and G.hull(nil, nil) == nil)
   ok("intersect disjoint", G.intersect({ x = 0, y = 0, w = 10, h = 10 }, { x = 10, y = 0, w = 5, h = 5 }) == nil)
   ok("overlaps with gap", G.overlaps({ x = 0, y = 0, w = 10, h = 10 }, { x = 14, y = 0, w = 5, h = 5 }, 5)
     and not G.overlaps({ x = 0, y = 0, w = 10, h = 10 }, { x = 15, y = 0, w = 5, h = 5 }, 5))

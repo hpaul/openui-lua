@@ -11,7 +11,7 @@
 --
 -- Usage: luajit tests/canvas_inkcard.lua   or   lua tests/canvas_inkcard.lua
 
-local L = dofile((debug.getinfo(1, "S").source:match("^@(.*)/[^/]*$") or ".") .. "/canvas_lib.lua")
+local L = dofile((debug.getinfo(1, "S").source:match("^@(.*)/[^/]*$") or ".") .. "/lib.lua")
 local IC = require("eink.canvas.inkcard")
 
 local T = L.suite("canvas_inkcard")
@@ -118,5 +118,32 @@ local dx2, dy2 = IC.normalize(st, 24)
 ok("normalize again moves nothing", dx2 == 0 and dy2 == 0)
 ok("normalize of nothing", select(1, IC.normalize({}, 24)) == 0)
 ok("reach of odd strokes is REACH", IC.reach({ "x", 3 }) == IC.T.REACH and IC.reach(nil) == IC.T.REACH)
+
+-- Which ink cards take new writing (IC.takes): an answered one too when the
+-- user answers by underlining (the next writing and its underline rethink
+-- the answer in place), within the same reach as any ink card.
+do
+  local MM = IC.T.REACH / 12
+  local fresh = { kind = "blank", text = "", ink = {} }
+  local answered = { kind = "blank", text = "", ink = {}, answered = true }
+  ok("takes: an unanswered ink card", IC.takes(fresh, { linked = 0 }) == true)
+  ok("takes: an answered one only when answered cards join",
+    IC.takes(answered, { linked = 1 }) == false and IC.takes(answered, { linked = 1, answered = true }) == true)
+  ok("takes: one with an answer linked to it, the same",
+    IC.takes(fresh, { linked = 1 }) == false and IC.takes(fresh, { linked = 1, answered = true }) == true)
+  ok("takes: never a tilted card", IC.takes(fresh, { tilted = true, answered = true }) == false)
+  ok("takes: never Claude's card or a card with a program",
+    IC.takes({ kind = "claude", text = "" }, { answered = true }) == false
+    and IC.takes({ kind = "blank", text = "root = Card([])" }, { answered = true }) == false)
+  ok("takes: odd input takes nothing", IC.takes(nil) == false and IC.takes("x", {}) == false)
+  -- Writing near an answered card joins it within 12 mm, and starts a new card further away.
+  local box = { x = 0, y = 0, w = 400, h = 60 }
+  local cands = { { id = "ink-a", box = box, reach = IC.T.REACH } }
+  ok("join: writing 10 mm under an answered card joins it",
+    IC.pick(cands, { x = 0, y = 60 + 10 * MM, w = 200, h = 50 }) == "ink-a")
+  ok("join: writing 10 mm right of it joins it", IC.pick(cands, { x = 400 + 10 * MM, y = 0, w = 100, h = 50 }) == "ink-a")
+  ok("join: 20 mm under it is a new card", IC.pick(cands, { x = 0, y = 60 + 20 * MM, w = 200, h = 50 }) == nil)
+  ok("join: 20 mm left of it is a new card", IC.pick(cands, { x = -20 * MM - 100, y = 0, w = 100, h = 50 }) == nil)
+end
 
 T.done()

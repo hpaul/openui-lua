@@ -7,11 +7,18 @@ The OpenUI plugin for KOReader. Tools menu:
                     come as cards beside the writing (through the bridge)
   OpenUI gallery    every component of the official OpenUI library drawn
                     by hand (hosts/koreader/gallery.lua); nothing is saved
-  OpenUI settings   Bridge address (the bridge, tools/bridge/), Auto-answer,
-                    Pen tip long press selects a card, Canvas settle
-                    refresh, Copy my paper pages onto the canvas
+  OpenUI settings   Bridge address (the bridge, bridge/), Auto-answer,
+                    Answer when I: underline / pause, Open the canvas when
+                    KOReader starts, Pen tip long press selects a card,
+                    Canvas settle refresh, Copy my paper pages onto the canvas
 
-The code is the repository's own: tools/kobo/install.sh copies core/,
+When KOReader starts in the file browser, the canvas opens by itself (the
+setting, default on), once per launch, by the same path as Tools > OpenUI
+canvas (OpenUI:open); closing it leaves the file browser. KOReader loads this
+file once per process, so `launch` below lives as long as KOReader does
+(koreader.settings open_on_start).
+
+The code is the repository's own: openui-kobo install copies core/,
 adapters/eink/, hosts/koreader/ and the chat library under repo/ in this
 folder, in the repository's layout. In the emulator the plugin folder is
 the repository's hosts/koreader/openui.koplugin itself (linked by
@@ -35,6 +42,9 @@ local _ = require("gettext")
 
 --- The apps this plugin opens: name -> module.
 local APPS = { paper = "koreader.paper_app", canvas = "koreader.canvas.app", gallery = "koreader.gallery" }
+
+--- Marked by the first plugin init of this KOReader launch (koreader.settings open_on_start).
+local launch = {}
 
 local OpenUI = WidgetContainer:extend{
   name = "openui",
@@ -111,6 +121,22 @@ end
 
 function OpenUI:init()
   self.ui.menu:registerToMainMenu(self)
+  self:openOnStart()
+end
+
+--- The canvas when KOReader starts (see the top of the file): the menu entry's own path, on the next tick, once
+--- the file browser is up.
+function OpenUI:openOnStart()
+  local ok, open = pcall(function()
+    local s = OpenUI.settings(self.path)
+    return require("koreader.settings").open_on_start(launch, self.ui.document ~= nil, s:canvasOnStart())
+  end)
+  if not ok then
+    launch.started = true
+    logger.warn("openui: could not read the start setting:", open)
+    return
+  end
+  if open then UIManager:nextTick(function() self:open("canvas") end) end
 end
 
 function OpenUI:addToMainMenu(menu_items)
@@ -145,6 +171,24 @@ function OpenUI:addToMainMenu(menu_items)
         callback = function()
           local s = OpenUI.settings(self.path)
           s:setAutoAsk(not s:autoAsk())
+        end,
+      },
+      {
+        text = _("Answer when I"),
+        sub_item_table = {
+          self:answerWhenItem("underline", _("Underline: an underline under my writing asks Claude")),
+          self:answerWhenItem("pause", _("Pause: Claude answers once the pen has been away a moment")),
+        },
+      },
+      {
+        text = _("Open the canvas when KOReader starts"),
+        checked_func = function()
+          local ok, s = pcall(OpenUI.settings, self.path)
+          return ok and s:canvasOnStart()
+        end,
+        callback = function()
+          local s = OpenUI.settings(self.path)
+          s:setCanvasOnStart(not s:canvasOnStart())
         end,
       },
       {
@@ -186,6 +230,21 @@ function OpenUI:settleItem(mode, text)
     end,
     callback = function()
       OpenUI.settings(self.path):setCanvasSettle(mode)
+    end,
+  }
+end
+
+--- A choice of what asks about new writing (koreader.settings answerWhen).
+function OpenUI:answerWhenItem(mode, text)
+  return {
+    text = text,
+    radio = true,
+    checked_func = function()
+      local ok, s = pcall(OpenUI.settings, self.path)
+      return ok and s:answerWhen() == mode
+    end,
+    callback = function()
+      OpenUI.settings(self.path):setAnswerWhen(mode)
     end,
   }
 end

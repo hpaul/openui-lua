@@ -58,10 +58,20 @@
 // ({"clear":"canvas"}, {"remove_cards":[...]}, marks.ts canvasRequest) is
 // not a mark: it becomes an op of its own (tablet.ts requestOp), which the
 // user confirms on the tablet.
+//
+// A wide answer card: on the canvas Claude may begin its answer with a
+// fenced block tagged openui-layout ({"width":"full"} or a width in px,
+// marks.ts layoutHead, checked by the same rule as show's layout.width).
+// The bridge takes it off the start of the answer before the answer opens:
+// the new page goes out with X-OpenUI-Layout, as show's does, and so does
+// the edit of a rethink (the tablet resizes that card). An edit of the asked
+// card, an answer that is only marks, and any answer on paper ignore it. No
+// block, or an invalid one: the card fits its content, as before. Only the
+// start is looked at: once the first statement begins, there is no block.
 
 import { NO_SOURCE } from "./config.ts";
 import type { KoboAction, KoboAsk } from "./kobo.ts";
-import { canvasRequest, MARKS_FENCE, MarksSplitter, MAX_MARKS } from "./marks.ts";
+import { canvasRequest, type CardLayout, LAYOUT_FENCE, layoutBlock, layoutHead, MARKS_FENCE, MarksSplitter, MAX_MARKS } from "./marks.ts";
 import { MAX_PAGE_CHARS } from "./mcp.ts";
 import { seconds, statsLine, type ReplySource } from "./reply.ts";
 import type { LiveEdit, LiveOp, LivePage, PageRecord, Tablet } from "./tablet.ts";
@@ -161,6 +171,11 @@ export class Asker {
     /** "page" or "edit" once the start of the answer tells; its text until then. */
     let mode: "page" | "edit" | undefined;
     let head = "";
+    /** The layout block at the start of the answer: not looked at yet, taken off (with its layout, if valid), or none. */
+    let layoutState: "open" | "taken" | "none" = "open";
+    let layout: CardLayout | undefined;
+    /** Only a canvas places cards: elsewhere the block is taken off and ignored. */
+    const useLayout = () => (report.canvas === true && layout !== undefined ? layout : undefined);
     /** Claude's marks (openui-marks blocks): the one being written, how many lines so far, and all of them. */
     let marks: LiveOp | undefined;
     let marksSent = 0;
@@ -180,7 +195,8 @@ export class Asker {
     const openLive = () => {
       firstMs ??= performance.now() - t0;
       const of = report.action ? { answers: ask.page, press: report.action.humanFriendlyMessage } : { answers: ask.page };
-      live = this.tablet.openPage(ASK_BY, stop, of);
+      const l = useLayout();
+      live = this.tablet.openPage(ASK_BY, stop, of, l ? { layout: l } : undefined);
       ask.answer = live.page.id;
       client.removeEventListener("abort", onClient);
       started({ id: live.page.id, how: "page" });
@@ -210,15 +226,17 @@ export class Asker {
       }
       mode = "edit";
       firstMs = performance.now() - t0;
-      edit = this.tablet.openEdit(rec, head, ASK_BY, true, stop);
+      // A rethink resizes the answer card it replaces; an edit of the asked card keeps its size.
+      edit = this.tablet.openEdit(rec, head, ASK_BY, true, stop, replacing ? useLayout() : undefined);
       editChars = chars;
       ask.answer = editPage;
       ask.edit = edit.edit.id;
       client.removeEventListener("abort", onClient);
       started({ id: editPage, how: "edit" });
     };
-    /** The answer with its marks blocks in front, as the conversation remembers it. */
-    const withMarks = (text: string) => (marksText === "" ? text : `${MARKS_FENCE}\n${marksText}\`\`\`\n${text}`);
+    /** The answer with its layout and marks blocks in front, as the conversation remembers it. */
+    const withMarks = (text: string) =>
+      (layout !== undefined ? layoutBlock(layout) : "") + (marksText === "" ? text : `${MARKS_FENCE}\n${marksText}\`\`\`\n${text}`);
     const split = new MarksSplitter({
       text: (t) => writeRest(t),
       open: () => {
@@ -258,6 +276,18 @@ export class Asker {
       if (text === "" || ctl.signal.aborted) return;
       if (mode === undefined) {
         head += text;
+        if (layoutState === "open") {
+          const l = layoutHead(head);
+          if (l.state === "wait") return;
+          if (l.state === "block") {
+            layoutState = "taken";
+            layout = l.layout;
+            head = l.rest;
+          } else layoutState = "none";
+        }
+        // After a block, the answer starts at its first character that is not white space.
+        if (layoutState === "taken") head = head.trimStart();
+        if (head === "") return;
         const t = head.trimStart();
         // Undecided while the start could still be the edit fence.
         if (t.length < EDIT_FENCE.length && EDIT_FENCE.startsWith(t)) return;
@@ -280,6 +310,12 @@ export class Asker {
         // A source that finished after all although the turn was stopped: the stop wins (the catch below).
         if (ctl.signal.aborted) throw new Error("aborted");
         split.end();
+        if (mode === undefined && layoutState === "open") {
+          // The answer ended while its start could still be a layout block: a fence never closed is taken off.
+          const t = head.trimStart();
+          if (t.startsWith(LAYOUT_FENCE)) head = t.slice(LAYOUT_FENCE.length).trimStart();
+          layoutState = "none";
+        }
         if (mode === undefined && head.trim() !== "") {
           // A short answer that looked like the start of the fence: a page after all (or the edit that replaces one).
           if (replacing) {

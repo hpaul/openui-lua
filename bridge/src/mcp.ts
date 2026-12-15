@@ -23,8 +23,11 @@ import { z } from "zod";
 import { DEFAULTS, PACKAGE, readSkill } from "./config.ts";
 import type { Rect } from "./kobo.ts";
 import {
+  CARD_FIT_MAX_W,
+  CARD_FULL,
   CARD_MAX_W,
   CARD_MIN_W,
+  cardWidthSchema,
   MARK_KINDS,
   markLines,
   MAX_COORD,
@@ -41,6 +44,7 @@ import {
   type CardPlace,
   type MarkReport,
   type Refusal,
+  WIDE_CONTENT,
 } from "./marks.ts";
 import {
   placeLines,
@@ -129,12 +133,19 @@ const ON_THE_PAGE =
   "says is left under the writing; what does not fit moves to a new page. Use show for a new page only when the page " +
   "is full (no room under the writing) or a new page is clearly better.";
 
+/** When an agent asks for a wider card (show/ask layout.width), for agents: in CANVAS and the width's description. */
+export const WIDE_CARDS =
+  `Stay content-sized by default (no layout.width: up to ${CARD_FIT_MAX_W} px wide). Ask for a wider card only for ` +
+  `wide content: ${WIDE_CONTENT}; use layout.width "${CARD_FULL}" for those.`;
+
 /** The canvas (phase P6), for agents: cards, places, marks (plan §6.4, §15). */
 const CANVAS =
   "When the tablet runs the OpenUI canvas, each page is a card at a place on an endless canvas, and the user's " +
   "handwriting is a card too. Answer an ask as before: edit_page on the asked card, drawn beside or under the " +
   "writing. To start a new topic next to a related card, call show or ask with place (beside a card, a canvas point, " +
-  "or a region) and, for a side note, layout.width. view_canvas shows the canvas (a clean image and one with card " +
+  "or a region) and, for a side note, layout.width (about 400). " +
+  WIDE_CARDS +
+  " view_canvas shows the canvas (a clean image and one with card " +
   "and word ids); call it before you place or mark anything you have not seen this turn. move_card only when the " +
   "user asks, or to tidy right after you placed a card; pan_view moves the user's view the same way (only when they ask, " +
   "or to show them a card you just placed outside their view). annotate marks the user's writing by word id, as a teacher " +
@@ -493,7 +504,12 @@ const placeSchema = z
   .describe("On a canvas: where the new card goes. Default: a free place in the user's view. Ignored on paper.");
 const layoutSchema = z
   .object({
-    width: z.number().int().min(CARD_MIN_W).max(CARD_MAX_W).optional().describe(`The card's layout width in px (${CARD_MIN_W} to ${CARD_MAX_W}; about 400 for a side note).`),
+    width: cardWidthSchema
+      .optional()
+      .describe(
+        `The card's layout width: px (${CARD_MIN_W} to ${CARD_MAX_W}; about 400 for a side note), or "${CARD_FULL}" ` +
+          `for the screen width less margins (the tablet cuts a wider width to that). ${WIDE_CARDS}`,
+      ),
     rotate: z
       .number()
       .finite()

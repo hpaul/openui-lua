@@ -66,9 +66,14 @@
 // app, never sees them, so the protocol stays as it was for them:
 //   - a page's head may carry X-OpenUI-Place (JSON: {"beside":"<card id>",
 //     "side":"right"}, {"x":..,"y":..} or {"region":{x,y,w,h}}) and
-//     X-OpenUI-Layout (JSON: {"width":560,"rotate":3}): where the new card
-//     goes and its size; a tablet that does not know them places the card
-//     as before;
+//     X-OpenUI-Layout (JSON: {"width":560,"rotate":3}; width may also be
+//     "full", marks.ts CardLayout): where the new card goes and its size; the
+//     tablet cuts a width to its screen width less two margins; a tablet
+//     that does not know them places the card as before. The bridge's
+//     Claude asks for a width with an openui-layout block (ask.ts): its
+//     answer page carries X-OpenUI-Layout the same way, and so does the edit
+//     of a rethink (X-OpenUI-Edit: the answer card it replaces), which the
+//     tablet resizes to that width;
 //   - an op: X-OpenUI-Page is the op's own id (acknowledged by `have` like
 //     an edit), X-OpenUI-Op its kind and X-OpenUI-Card the card it is about:
 //       marks  the body is openui-marks (one JSON object per line, marks.ts),

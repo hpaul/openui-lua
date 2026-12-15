@@ -9,14 +9,15 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import type { Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, before, beforeEach, describe, it } from "node:test";
+import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { createApp } from "../src/app.ts";
 import { ASK_BY } from "../src/ask.ts";
 import { claudeCodeSource } from "../src/claude-code.ts";
 import { memoryEventLog } from "../src/events.ts";
-import { pagesResult } from "../src/mcp.ts";
+import { CARD_MAX_W, cardWidth, LAYOUT_FENCE, WIDE_CONTENT } from "../src/marks.ts";
+import { pagesResult, WIDE_CARDS } from "../src/mcp.ts";
 import { Tablet } from "../src/tablet.ts";
 import { alive, ANSWER, config, FAKE, inputOf, mcpClient, PNG, proxyTo, readRuns, serve, tabletOptions, until } from "./harness.ts";
 
@@ -79,7 +80,15 @@ async function listen(have = "") {
     if (done) break;
     pieces.push({ text: decoder.decode(value, { stream: true }), at: performance.now() - t0 });
   }
-  return { page, kind: res.headers.get("x-openui-kind"), reset: res.headers.get("x-openui-reset"), pieces, text: pieces.map((p) => p.text).join("") };
+  return {
+    page,
+    kind: res.headers.get("x-openui-kind"),
+    reset: res.headers.get("x-openui-reset"),
+    layout: res.headers.get("x-openui-layout"),
+    edit: res.headers.get("x-openui-edit"),
+    pieces,
+    text: pieces.map((p) => p.text).join(""),
+  };
 }
 
 /** The answer page of an ask, once Claude's answer is whole. */
@@ -350,6 +359,149 @@ describe("an ask from the canvas", () => {
     const plain = inputOf(runs().at(-1)!).at(-1)?.text ?? "";
     assert.ok(!plain.includes("canvas"), plain);
     assert.equal(events.events().filter((e) => e["ev"] === "ask").at(-1)?.["canvas"], undefined);
+  });
+});
+
+describe("the bridge's Claude asks for a wide card (openui-layout block)", () => {
+  /** Claude's answer is `text`, streamed `chunk` characters at a time. */
+  function answerWith(name: string, text: string, chunk = 40) {
+    const file = join(dir, name);
+    writeFileSync(file, text);
+    env["FAKE_CLAUDE_TEXT"] = file;
+    env["FAKE_CLAUDE_CHUNK"] = String(chunk);
+    env["FAKE_CLAUDE_DELAY_MS"] = "2";
+  }
+  const block = (body: string) => `${LAYOUT_FENCE}\n${body}\n\`\`\`\n`;
+  afterEach(() => {
+    delete env["FAKE_CLAUDE_TEXT"];
+    delete env["FAKE_CLAUDE_CHUNK"];
+  });
+
+  it('a block {"width":"full"}: the answer page goes out with X-OpenUI-Layout {"width":"full"}, the block stripped', async () => {
+    answerWith("full.oui", block('{"width": "full"}') + ANSWER);
+    const id = await answered(ask("u-1", { ...AUTO, canvas: true }), 0);
+    const got = await listen();
+    assert.equal(got.page, id);
+    assert.equal(got.layout, '{"width":"full"}');
+    assert.equal(got.text, ANSWER, "the block is not part of the page");
+    assert.deepEqual(tablet.page?.layout, { width: "full" });
+    assert.ok(tablet.asks[0]!.answerText!.startsWith(`${LAYOUT_FENCE}\n{"width":"full"}\n\`\`\`\n`), "the conversation keeps it");
+  });
+
+  it("a block with a width in px: that width; the block may be on one line", async () => {
+    answerWith("px.oui", block('{"width":1100}') + ANSWER);
+    await answered(ask("u-1", { ...AUTO, canvas: true }), 0);
+    const got = await listen();
+    assert.equal(got.layout, '{"width":1100}');
+    assert.equal(got.text, ANSWER);
+    tablet.close();
+    tablet = newTablet();
+    answerWith("one-line.oui", `${LAYOUT_FENCE} {"width": 1100}\`\`\`\n${ANSWER}`);
+    await answered(ask("u-1", { ...AUTO, canvas: true }), 0);
+    const one = await listen();
+    assert.equal(one.layout, '{"width":1100}');
+    assert.equal(one.text, ANSWER);
+  });
+
+  it("an invalid block gives no width (the same rule as show's layout.width), and is stripped too", async () => {
+    for (const body of ['{"width":100}', `{"width":${CARD_MAX_W + 1}}`, '{"width":500.5}', '{"width":"wide"}', '{"width":"FULL"}', '{"width":null}', "{}", "[1100]", "not json"]) {
+      tablet.close();
+      tablet = newTablet();
+      answerWith("bad.oui", block(body) + ANSWER);
+      await answered(ask("u-1", { ...AUTO, canvas: true }), 0);
+      const got = await listen();
+      assert.equal(got.layout, null, body);
+      assert.equal(got.text, ANSWER, body);
+      assert.equal(tablet.page?.layout, undefined, body);
+    }
+    // One rule: the validator the block uses refuses what show refuses.
+    for (const w of [100, CARD_MAX_W + 1, 500.5, "wide", "FULL", null, { px: 900 }]) assert.equal(cardWidth(w), undefined, JSON.stringify(w));
+    for (const w of [320, 1168, CARD_MAX_W, "full"] as const) assert.equal(cardWidth(w), w);
+  });
+
+  it("no block: no width, and the page starts at once (no wait for a block)", async () => {
+    answerWith("plain.oui", ANSWER);
+    await answered(ask("u-1", { ...AUTO, canvas: true }), 0);
+    const got = await listen();
+    assert.equal(got.layout, null);
+    assert.equal(got.text, ANSWER);
+    // The first piece decides: "r" cannot start a block, so the page opens with it.
+    tablet.close();
+    tablet = newTablet();
+    env["FAKE_CLAUDE_MODE"] = "hang"; // the first piece, then nothing
+    answerWith("hang.oui", ANSWER, 1);
+    const res = await ask("u-1", { ...AUTO, canvas: true });
+    assert.match(await res.text(), /^page \S+\n$/);
+    assert.equal(tablet.page?.text, "r");
+    tablet.setPage('root = Card([TextContent("from an agent")])', "mcp show"); // stops the hanging turn
+    await until(() => events.events().some((e) => e["ev"] === "ask-error"));
+  });
+
+  it("streamed in pieces of any size: the same width and text", async () => {
+    const whole = `\n${block('{"width":"full"}')}${ANSWER}`;
+    for (const chunk of [1, 2, 3, 5, 17]) {
+      tablet.close();
+      tablet = newTablet();
+      answerWith("pieces.oui", whole, chunk);
+      await answered(ask("u-1", { ...AUTO, canvas: true }), 0);
+      const got = await listen();
+      assert.equal(got.layout, '{"width":"full"}', `chunk ${chunk}`);
+      assert.equal(got.text, ANSWER, `chunk ${chunk}`);
+    }
+  });
+
+  it("an edit of the asked card: the block is stripped, and the card keeps its size (only a new page or a rethink takes it)", async () => {
+    answerWith("edit.oui", `${block('{"width":"full"}')}\`\`\`openui-edit\nroot = Card([t])\n\`\`\`\n`);
+    tablet.setPage("root = Card([t])\nt = TextContent(\"x\")\n", "test");
+    const asked = tablet.page!.id;
+    const res = await ask(asked, { ...AUTO, canvas: true, kind: "claude" });
+    assert.equal(await res.text(), `edit ${asked}\n`, "an edit of the asked card");
+    await until(() => tablet.asks[0]?.done === true);
+    const edit = tablet.record(asked)?.pending?.at(-1);
+    assert.equal(edit?.text, "```openui-edit\nroot = Card([t])\n```\n", "the block is not part of the edit");
+    assert.equal(edit?.layout, undefined, "the asked card keeps its size");
+  });
+
+  it("a rethink (replace) with a block: the edit of the answer card carries the width", async () => {
+    const a = await answered(ask("u-1", { ...AUTO, canvas: true }), 0);
+    answerWith("rethink.oui", block('{"width":"full"}') + ANSWER, 4);
+    const res = await ask("u-1", { ...AUTO, canvas: true, underline: true, replace: a });
+    assert.equal(await res.text(), `edit ${a}\n`);
+    await until(() => tablet.asks[1]?.done === true);
+    const edit = tablet.record(a)?.pending?.at(-1);
+    assert.equal(edit?.text, ANSWER, "the whole answer again, without the block");
+    assert.deepEqual(edit?.layout, { width: "full" });
+    const first = await listen();
+    assert.equal(first.page, a);
+    const got = await listen(a);
+    assert.equal(got.edit, a, "the edit of the answer card");
+    assert.equal(got.layout, '{"width":"full"}');
+    assert.equal(got.text, ANSWER);
+  });
+
+  it("a paper ask ignores the block (stripped, no width)", async () => {
+    answerWith("paper.oui", block('{"width":"full"}') + ANSWER);
+    await answered(ask("u-1", AUTO), 0);
+    const got = await listen();
+    assert.equal(got.layout, null);
+    assert.equal(got.text, ANSWER);
+  });
+
+  it("tells the canvas Claude when to start with the block, with the same rule as WIDE_CARDS; paper asks are not told", async () => {
+    assert.ok(WIDE_CARDS.includes(WIDE_CONTENT), "one rule for agents and the bridge's Claude");
+    await answered(ask("u-1", { ...AUTO, canvas: true }), 0);
+    const note = inputOf(runs().at(-1)!).at(-1)?.text ?? "";
+    assert.ok(note.includes(`Start with \`\`\`openui-layout {"width": "full"}\`\`\` only for wide content: ${WIDE_CONTENT}`), note);
+    await answered(press(tablet.asks[0]!.answer!, "More", { number: 2, count: 2, canvas: true }), 1);
+    assert.ok((inputOf(runs().at(-1)!).at(-1)?.text ?? "").includes("openui-layout"), "a press on a canvas card too");
+    await answered(ask("u-3", AUTO), 2);
+    assert.ok(!(inputOf(runs().at(-1)!).at(-1)?.text ?? "").includes("openui-layout"), "not on paper");
+  });
+
+  it("a rethink on the canvas is told about the block too", async () => {
+    const a = await answered(ask("u-1", { ...AUTO, canvas: true }), 0);
+    await answered(ask("u-1", { ...AUTO, canvas: true, underline: true, replace: a }), 1);
+    assert.ok((inputOf(runs().at(-1)!).at(-1)?.text ?? "").includes("openui-layout"));
   });
 });
 

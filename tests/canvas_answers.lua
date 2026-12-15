@@ -29,6 +29,11 @@
 --     is not sent while Claude's page streams, then goes again with the
 --     same body; more writing drops it (a new ask follows the pause);
 --     after BUSY_WAIT s it fails in words, without the HTTP status;
+--   - a wide answer (the bridge's Claude's openui-layout block, sent as
+--     X-OpenUI-Layout): placed beside the writing at that width (S.sizing,
+--     cut to FULL), clear of every card, even with a spinner's place held;
+--     a rethink with a width resizes its answer card, off the cards it
+--     would cover; one without keeps the card's size;
 --   - the waiting dots: parts still to come draw nothing; the dots show at
 --     the first of them (where the next text goes) from the first batch
 --     that has one, move as the text comes, and stop with the last batch,
@@ -609,6 +614,102 @@ do -- Answer when I underline: plain writing never asks; an underline does; reth
   local bp = K.streams.asks[1] and decode(K.streams.asks[1].opts.body)
   ok("pause mode: asked after the pause, without underline or replace", bp and bp.auto == true
     and bp.underline == nil and bp.replace == nil)
+end
+
+do -- a wide answer: X-OpenUI-Layout on an answer page (the bridge's Claude's openui-layout block)
+  local function wide_host()
+    local host, listen = fake_host.new{ library = lib, tools = true }
+    ink_card(host, "ink-w", 40, 200)
+    host.asked = "ink-w"
+    return host, listen
+  end
+  local function answer(host, listen, id, layout)
+    listen.on_page(id, "answer", nil, layout and { ["x-openui-layout"] = layout } or nil)
+    listen.on_chunk(ANSWER, id)
+    listen.on_page_done(id)
+    K.advance(2)
+    return S.get(host.store.scene, id)
+  end
+  local function clear_of_all(host, a)
+    for _, c in ipairs(host.store.scene.cards) do
+      if c.id ~= a.id and G.overlaps(a.pb, c.pb, 0) then return false, c.id end
+    end
+    return true
+  end
+  local host, listen = wide_host()
+  local full = S.full_w(C.view(host.cam).w)
+  local a = answer(host, listen, "ab-wf", '{"width":"full"}')
+  ok("full: the answer card is FULL wide", a and a.size.w == full and a.w == full, a and (tostring(a.size.w) .. " " .. a.w))
+  ok("full: it answers the writing (from)", a and a.from == "ink-w")
+  ok("full: clear of the writing and every card", a and clear_of_all(host, a), a and (a.x .. "," .. a.y))
+  local view = C.view(host.cam)
+  ok("full: it starts on the screen and fits across it", a and a.x >= view.x and a.x + a.w <= view.x + view.w
+    and a.y >= view.y and a.y < view.y + view.h, a and (a.x .. "," .. a.y))
+  host, listen = wide_host()
+  a = answer(host, listen, "ab-w1", '{"width":1100}')
+  ok("1100: the answer card is 1100 wide", a and a.size.w == 1100 and a.w == 1100, a and a.w)
+  host, listen = wide_host()
+  a = answer(host, listen, "ab-w5", '{"width":5000}')
+  ok("5000: cut to FULL", a and a.w == full, a and a.w)
+  host, listen = wide_host()
+  a = answer(host, listen, "ab-wn", nil)
+  ok("no width: content-sized, at most FIT_MAX", a and a.size.w == nil and a.w <= S.FIT_MAX, a and a.w)
+  -- A crowded canvas: a card under the writing and one right of it; the wide card still finds room.
+  host, listen = wide_host()
+  host.store:addCard{ id = "under", kind = "claude", x = 40, y = 380, w = 500, h = 300, size = { w = 500 } }
+  host.store:addCard{ id = "right", kind = "claude", x = 420, y = 160, w = 600, h = 200, size = { w = 600 } }
+  a = answer(host, listen, "ab-wc", '{"width":"full"}')
+  local clear, hit = a and clear_of_all(host, a)
+  ok("crowded: FULL wide and clear of every card", a and a.w == full and clear, hit or (a and (a.x .. "," .. a.y)))
+  ok("crowded: it starts on the screen", a and G.inside({ x = a.x, y = a.y, w = 10, h = 10 }, C.view(host.cam)),
+    a and (a.x .. "," .. a.y))
+  -- The spinner held an 800 px place beside the writing: a wide answer is not narrowed into it.
+  host, listen = wide_host()
+  host.answers:asked("ink-w")
+  a = answer(host, listen, "ab-ws", '{"width":"full"}')
+  ok("held place: still FULL wide, clear of every card", a and a.w == full and clear_of_all(host, a), a and a.w)
+  ok("held place: the spinner is gone", next(host.spins) == nil)
+end
+
+do -- a rethink with a width (X-OpenUI-Layout on the edit): the answer card is resized; without one it keeps its size
+  local host, listen = fake_host.new{ library = lib, tools = true }
+  ink_card(host, "ink-k", 40, 200)
+  host.asked = "ink-k"
+  listen.on_page("ab-k", "answer")
+  listen.on_chunk(ANSWER, "ab-k")
+  listen.on_page_done("ab-k")
+  K.advance(2)
+  local ab = S.get(host.store.scene, "ab-k")
+  local w0 = ab and ab.w
+  ok("rethink: the first answer is content-sized", ab and ab.size.w == nil and w0 <= S.FIT_MAX, w0)
+  -- A card right of the answer, which a FULL card there would cover.
+  local nb = host.store:addCard{ id = "nb", kind = "claude", x = ab.x + ab.w + 60, y = ab.y, w = 320, h = 120,
+    size = { w = 320 } }
+  local function rethink(eid, layout, text)
+    listen.on_page(eid, "answer", "ab-k", layout and { ["x-openui-layout"] = layout } or nil)
+    listen.on_chunk(text, eid)
+    listen.on_page_done(eid)
+    K.advance(2)
+  end
+  local full = S.full_w(C.view(host.cam).w)
+  rethink("e-k1", '{"width":"full"}', 'root = Card([h])\nh = CardHeader("Wide now")\n')
+  ok("rethink full: the same card, FULL wide", S.get(host.store.scene, "ab-k") == ab and ab.size.w == full and ab.w == full,
+    ab.w)
+  ok("rethink full: the new answer is in it", ab.page.text:find("Wide now", 1, true) ~= nil, ab.page.text)
+  ok("rethink full: clear of the card beside it", not G.overlaps(ab.pb, nb.pb, 0), ab.x .. "," .. ab.y)
+  ok("rethink full: clear of the writing", not G.overlaps(ab.pb, S.get(host.store.scene, "ink-k").pb, 0))
+  ok("rethink full: still the writing's answer card", ab.from == "ink-k" and #S.linked(host.store.scene, "ink-k") == 1)
+  rethink("e-k2", '{"width":1000}', 'root = Card([h])\nh = CardHeader("Narrower")\n')
+  ok("rethink 1000: resized to 1000", ab.size.w == 1000 and ab.w == 1000, ab.w)
+  rethink("e-k3", nil, 'root = Card([h])\nh = CardHeader("Same size")\n')
+  ok("rethink without a width: the card keeps its size", ab.size.w == 1000 and ab.w == 1000, ab.w)
+  -- An agent's edit of the user's own card with a width: not an answer card, so not resized.
+  local ink = S.get(host.store.scene, "ink-k")
+  local iw = ink.w
+  listen.on_page("e-k4", "agent", "ink-k", { ["x-openui-layout"] = '{"width":"full"}' })
+  listen.on_page_done("e-k4")
+  K.advance(1)
+  ok("a width on an edit of the user's writing is ignored", ink.size.w == nil and ink.w == iw, ink.w)
 end
 
 T.done()

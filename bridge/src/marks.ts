@@ -25,6 +25,7 @@
 // request_clear and remove_cards. The tablet's outcome (POST /kobo/op) says
 // what the user chose; requestOutcome words it for Claude.
 
+import { z } from "zod";
 import type { Rect } from "./kobo.ts";
 
 /** The mark kinds the tablet draws, in the order the prompts list them. */
@@ -225,19 +226,109 @@ export interface CardPlace {
 
 /** Size hints for a new card (X-OpenUI-Layout). */
 export interface CardLayout {
-  /** Layout width in px, CARD_MIN_W to CARD_MAX_W. */
-  width?: number;
+  /**
+   * Layout width: px from CARD_MIN_W to CARD_MAX_W, or CARD_FULL. Without it the card fits its content, up to
+   * CARD_FIT_MAX_W. The tablet cuts a width to its FULL width (eink.canvas.scene full_w).
+   */
+  width?: number | typeof CARD_FULL;
   /** Tilt in degrees, at most ROTATE_MAX either way; the tablet turns the new card by it. */
   rotate?: number;
 }
 
-/** Narrowest and widest card a width hint may ask for (eink.canvas.scene FIT_MIN, FIT_MAX). */
+/** Narrowest card a width hint may ask for (eink.canvas.scene FIT_MIN). */
 export const CARD_MIN_W = 320;
-export const CARD_MAX_W = 800;
+/** Widest a card grows to fit its content when no width is given (eink.canvas.scene FIT_MAX). */
+export const CARD_FIT_MAX_W = 800;
+/**
+ * Widest card a width hint may ask for, in px (eink.canvas.scene LIMITS.card_w.max). Only the tablet knows its
+ * screen, so this is a generous cap: the tablet cuts a wider hint to its FULL width, the screen width less two
+ * margins (1168 px on the 1264 px portrait screen).
+ */
+export const CARD_MAX_W = 2400;
+/** The width hint for a card as wide as the tablet's screen allows: its FULL width (eink.canvas.scene "full"). */
+export const CARD_FULL = "full";
+/**
+ * The one rule for a card's width hint: px from CARD_MIN_W to CARD_MAX_W, or CARD_FULL. Show and ask's layout.width
+ * (mcp.ts) and the bridge's Claude's openui-layout block (cardWidth) both check it here.
+ */
+export const cardWidthSchema = z.union([z.number().int().min(CARD_MIN_W).max(CARD_MAX_W), z.literal(CARD_FULL)]);
+
+/** `v` as a card width hint (cardWidthSchema), or undefined when it is not a valid one. */
+export function cardWidth(v: unknown): CardLayout["width"] {
+  const r = cardWidthSchema.safeParse(v);
+  return r.success ? r.data : undefined;
+}
+
+/** What content is wide enough for a wide card: one rule for agents (mcp.ts WIDE_CARDS) and the bridge's Claude. */
+export const WIDE_CONTENT = "a Table with 4 or more columns, a chart with many points, a timeline, side-by-side views";
+
 /** Largest tilt a hint may ask for, in degrees (eink.canvas.scene LIMITS.rot_hint). */
 export const ROTATE_MAX = 15;
 /** Largest canvas coordinate a tool takes (eink.canvas.scene LIMITS.coord). */
 export const MAX_COORD = 10_000_000;
+
+// -- The bridge's Claude's layout block: a wide answer card -------------------------------------
+//
+// On a canvas the bridge's Claude may begin its answer with a fenced block
+// tagged openui-layout holding one JSON object, the answer card's layout as
+// an agent gives show's layout (only "width" is read):
+//
+//   ```openui-layout
+//   {"width": "full"}
+//   ```
+//
+// The block may also be on one line. ask.ts takes it off the start of the
+// answer (layoutHead) before the answer opens, so the width goes out with
+// the answer page's head (X-OpenUI-Layout), or with the edit of a rethink.
+
+/** The opening of the layout block at the start of the bridge's Claude's answer. */
+export const LAYOUT_FENCE = "```openui-layout";
+/** Longest layout block, in characters: a fence still open past this is not a layout block. */
+export const MAX_LAYOUT_CHARS = 400;
+
+/** What the start of an answer says about a layout block (layoutHead). */
+export type LayoutHead =
+  /** The start could still be a layout block, or is one not closed yet: wait for more text. */
+  | { state: "wait" }
+  /** No layout block: the answer starts here. */
+  | { state: "none" }
+  /** A layout block, taken off: its layout (undefined when it is not valid) and the text after it. */
+  | { state: "block"; layout: CardLayout | undefined; rest: string };
+
+/**
+ * Looks for the layout block at the start of `head`, the answer so far (leading white space aside). Undecided
+ * ("wait") only while `head` could still be the block; any other first character decides at once ("none"). A
+ * block's body is JSON; its width is checked with cardWidth, and an invalid one gives no layout. The rest of the
+ * fence's closing line goes with the block.
+ */
+export function layoutHead(head: string): LayoutHead {
+  const t = head.trimStart();
+  if (t.length <= LAYOUT_FENCE.length) return LAYOUT_FENCE.startsWith(t) ? { state: "wait" } : { state: "none" };
+  if (!t.startsWith(LAYOUT_FENCE)) return { state: "none" };
+  const after = t.slice(LAYOUT_FENCE.length);
+  // "```openui-layouts" is another tag.
+  if (/^[\w-]/.test(after)) return { state: "none" };
+  const close = after.indexOf("```");
+  if (close < 0) {
+    if (t.length <= MAX_LAYOUT_CHARS) return { state: "wait" };
+    // Never closed: not a block; the text after the fence is the answer.
+    return { state: "block", layout: undefined, rest: after };
+  }
+  const rest = after.slice(close + 3).replace(/^[ \t]*\r?\n/, "");
+  let v: unknown;
+  try {
+    v = JSON.parse(after.slice(0, close));
+  } catch {
+    return { state: "block", layout: undefined, rest };
+  }
+  const width = typeof v === "object" && v !== null && !Array.isArray(v) ? cardWidth((v as Record<string, unknown>)["width"]) : undefined;
+  return { state: "block", layout: width === undefined ? undefined : { width }, rest };
+}
+
+/** A layout block as the bridge's Claude writes it, for the conversation it remembers. */
+export function layoutBlock(layout: CardLayout): string {
+  return `${LAYOUT_FENCE}\n${JSON.stringify(layout)}\n\`\`\`\n`;
+}
 
 // -- Requests the user confirms: clear the canvas, delete Claude's answer cards ---------------
 

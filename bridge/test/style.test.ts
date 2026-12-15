@@ -15,7 +15,7 @@ import { createApp } from "../src/app.ts";
 import { findOnPath } from "../src/claude-code.ts";
 import { REPO } from "../src/config.ts";
 import { memoryEventLog } from "../src/events.ts";
-import { STYLE } from "../src/mcp.ts";
+import { STYLE, WIDE_CARDS } from "../src/mcp.ts";
 import { loadSystem, SYSTEM_FILES } from "../src/reply.ts";
 import { Tablet } from "../src/tablet.ts";
 import { config, mcpClient, serve, tabletOptions } from "./harness.ts";
@@ -233,5 +233,21 @@ describe("mcp.ts STYLE, for agents", () => {
     }
     const r = await client.readResource({ uri: "openui://eink-note" });
     assert.equal((r.contents[0] as { text?: string } | undefined)?.text, note);
+  });
+
+  it("tells agents to stay content-sized and to ask for a full-width card only for wide content", async () => {
+    assert.match(WIDE_CARDS, /^Stay content-sized by default \(no layout\.width/);
+    assert.match(WIDE_CARDS, /a Table with 4 or more columns, a chart with many points, a timeline, side-by-side views/);
+    assert.match(WIDE_CARDS, /use layout\.width "full" for those\.$/);
+    assert.ok((client.getInstructions() ?? "").includes(WIDE_CARDS), "in the canvas rules");
+    const { tools } = await client.listTools();
+    for (const name of ["show", "ask"]) {
+      const layout = tools.find((t) => t.name === name)?.inputSchema.properties?.["layout"] as
+        | { properties?: { width?: { description?: string } } }
+        | undefined;
+      const description = layout?.properties?.width?.description ?? "";
+      assert.ok(description.includes(WIDE_CARDS), `${name}: layout.width says when to go wide`);
+      assert.match(description, /"full" for the screen width less margins/, name);
+    }
   });
 });

@@ -32,7 +32,9 @@ A, the app's callback table:
       (op.text already holds `piece`)
   A.deliverEdit(e, piece, done)
       an edit of page e.target, the same way; e = { id, target, kind, text,
-      too_long } collects the patch (e.text already holds `piece`)
+      too_long, layout } collects the patch (e.text already holds `piece`);
+      e.layout (only with `can`): X-OpenUI-Layout decoded (M.object), the
+      card's new size hints (a rethink that asked for a wide card), or nil
   A.reset(token)        an agent started a new document (new_document)
   A.status()            redraw the status line
   A.reading()           what Claude does changed: the reading sign may change
@@ -203,7 +205,8 @@ function M.new(opts)
       if edit then
         -- An edit of page `edit`: collected, then merged once whole.
         self.log("remote edit", id, "of page", edit, kind or "")
-        self.edit = { id = id, target = edit, kind = kind, text = "" }
+        local where = opts.can and M.where(headers) or nil
+        self.edit = { id = id, target = edit, kind = kind, text = "", layout = where and where.layout }
         A.deliverEdit(self.edit, nil, false)
         A.status()
         return

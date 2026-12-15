@@ -21,6 +21,7 @@ The canvas scene: cards in z-order, with a spatial index of their paint boxes.
                                 -- card-local point (inverse transform, §19)
   S.linked(scene, id)           -- the cards placed as answers to card id (from = id)
   S.sizing(layout, screen_w)    -- a card's sizing from a model's layout hint (§3.8)
+  S.full_w(screen_w)            -- FULL: the widest card a hint may ask for
   S.encode(scene, cam)          -- the canvas keys of the index file (§1.4)
   S.decode(t)                   -- a scene and the camera fields from them; never raises
 
@@ -68,9 +69,10 @@ S.LIMITS = {
 }
 
 --- D6: content-sized cards. FIT between FIT_MIN and FIT_MAX unless a
---- layout hint says otherwise; FULL is the screen width less two margins.
+--- layout hint says otherwise; FULL (S.full_w) is the screen width less two
+--- margins, the widest a hint may ask for.
 S.FIT_MIN = 320
-S.FIT_MAX = 800 -- px, user decision: about two thirds of the screen; a max-width hint can go wider
+S.FIT_MAX = 800 -- px, user decision: about two thirds of the screen; a width hint can go wider, up to FULL
 S.MARGIN = 48
 
 -- A finite number (any size: the callers clamp), or nil.
@@ -83,6 +85,15 @@ local function clamp(v, lo, hi)
   if v < lo then return lo end
   if v > hi then return hi end
   return v
+end
+
+--- FULL: the widest card a layout hint may ask for, the screen width less
+--- two margins (1168 px on the 1264 px portrait screen). It follows the
+--- screen width it is given, so it changes when the screen turns; inside
+--- LIMITS.card_w. `screen_w` defaults to FIT_MAX plus two margins.
+function S.full_w(screen_w)
+  screen_w = num(screen_w) or (S.FIT_MAX + 2 * S.MARGIN)
+  return clamp(floor(screen_w - 2 * S.MARGIN), S.LIMITS.card_w.min, S.LIMITS.card_w.max)
 end
 
 local function clean_id(v)
@@ -306,30 +317,42 @@ function S.linked(scene, id)
 end
 
 -- One CSS width value of a layout hint: "full", "half", "<n>px", "<p>%",
--- or a bare number of px. Nil when it is none of those.
-local function width_value(v, screen_w)
-  local full = screen_w - 2 * S.MARGIN
-  if type(v) == "number" then return num(v) end
-  if type(v) ~= "string" then return nil end
-  v = v:lower():gsub("^%s+", ""):gsub("%s+$", "")
-  if v == "full" then return full end
-  if v == "half" then return floor((full - S.MARGIN) / 2) end
-  local n = v:match("^(%-?[%d%.]+)px$") or v:match("^(%-?[%d%.]+)$")
-  if n then return num(tonumber(n)) end
-  local p = v:match("^(%-?[%d%.]+)%%$")
-  if p then
-    p = num(tonumber(p))
-    return p and screen_w * p / 100 or nil
+-- or a bare number of px, at most `full` (FULL). Nil when it is none of
+-- those.
+local function width_value(v, screen_w, full)
+  local w
+  if type(v) == "number" then
+    w = num(v)
+  elseif type(v) == "string" then
+    v = v:lower():gsub("^%s+", ""):gsub("%s+$", "")
+    if v == "full" then
+      w = full
+    elseif v == "half" then
+      w = floor((full - S.MARGIN) / 2)
+    else
+      local n = v:match("^(%-?[%d%.]+)px$") or v:match("^(%-?[%d%.]+)$")
+      local p = v:match("^(%-?[%d%.]+)%%$")
+      if n then
+        w = num(tonumber(n))
+      elseif p then
+        p = num(tonumber(p))
+        w = p and screen_w * p / 100 or nil
+      end
+    end
   end
-  return nil
+  if w and w > full then w = full end
+  return w
 end
 
 --- A card's sizing from a model's `layout` hint (plan §3.8, D6, §19): the
 --- CSS names width, min-width, max-width (also min_width, max_width) and
---- rotate (degrees). Returns the size record, the angle (or nil) and the
---- list of keys that were ignored. Never raises.
+--- rotate (degrees). A width may go past FIT_MAX up to FULL (S.full_w of
+--- `screen_w`); "full" is FULL, and a wider one is cut to it. Returns the
+--- size record, the angle (or nil) and the list of keys that were ignored.
+--- Never raises.
 function S.sizing(layout, screen_w)
   screen_w = num(screen_w) or (S.FIT_MAX + 2 * S.MARGIN)
+  local full = S.full_w(screen_w)
   local size = { min_w = S.FIT_MIN, max_w = S.FIT_MAX }
   local ignored, rot = {}, nil
   if type(layout) ~= "table" then return clean_size(size), nil, ignored end
@@ -339,13 +362,13 @@ function S.sizing(layout, screen_w)
   for _, k in ipairs(keys) do
     local v = layout[k]
     if k == "width" then
-      local w = width_value(v, screen_w)
+      local w = width_value(v, screen_w, full)
       if w then size.w = w else ignored[#ignored + 1] = k end
     elseif k == "min-width" or k == "min_width" then
-      local w = width_value(v, screen_w)
+      local w = width_value(v, screen_w, full)
       if w then size.min_w = w else ignored[#ignored + 1] = k end
     elseif k == "max-width" or k == "max_width" then
-      local w = width_value(v, screen_w)
+      local w = width_value(v, screen_w, full)
       if w then size.max_w = w else ignored[#ignored + 1] = k end
     elseif k == "rotate" then
       local d = type(v) == "string" and tonumber((v:gsub("deg%s*$", ""))) or v

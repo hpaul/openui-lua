@@ -18,7 +18,7 @@ import { ASK_BY, EDIT_FENCE } from "../src/ask.ts";
 import { claudeCodeSource } from "../src/claude-code.ts";
 import { memoryEventLog } from "../src/events.ts";
 import { listenCan, parseAsk, parseOpReport, parsePageReport, parseView } from "../src/kobo.ts";
-import { canvasRequest, MarksSplitter, markLines, REQUEST_WAIT_S, requestBody } from "../src/marks.ts";
+import { CARD_FULL, CARD_MAX_W, canvasRequest, MarksSplitter, markLines, REQUEST_WAIT_S, requestBody } from "../src/marks.ts";
 import { MAX_PAGE_CHARS } from "../src/mcp.ts";
 import { MAX_HISTORY, Tablet, type TabletOptions } from "../src/tablet.ts";
 import { config, FAKE, inputOf, mcpClient, PNG, proxyTo, readRuns, serve, tabletOptions, text, until } from "./harness.ts";
@@ -809,6 +809,27 @@ describe("canvas tools", () => {
     assert.equal(kobo.got[0]!.place, null, "no place: no header");
     const bad = (await client.callTool({ name: "show", arguments: { openui: PAGE, place: { beside: 9 } } })) as CallToolResult;
     assert.equal(bad.isError, true);
+    await client.close();
+    await kobo.stop();
+  });
+
+  it("show with a wide layout: px past the default up to CARD_MAX_W, or \"full\"; other widths are refused", async () => {
+    const kobo = new FakeKobo("", CAN);
+    const client = await mcp();
+    for (const width of [1168, CARD_MAX_W, CARD_FULL]) {
+      const r = (await client.callTool({ name: "show", arguments: { openui: PAGE, layout: { width } } })) as CallToolResult;
+      assert.equal(r.isError, undefined, text(r));
+      await until(() => kobo.got.length > 0 && JSON.parse(kobo.got[kobo.got.length - 1]!.layout ?? "{}").width === width);
+    }
+    const sent = kobo.got.length;
+    for (const width of [100, CARD_MAX_W + 1, 500.5, "wide", "FULL", null, { px: 900 }]) {
+      const refused = await client.callTool({ name: "show", arguments: { openui: PAGE, layout: { width } } }).then(
+        (r) => (r as CallToolResult).isError === true,
+        () => true,
+      );
+      assert.ok(refused, `width ${JSON.stringify(width)} is refused`);
+    }
+    assert.equal(kobo.got.length, sent, "a refused width sends no page");
     await client.close();
     await kobo.stop();
   });

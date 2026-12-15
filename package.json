@@ -1,6 +1,6 @@
 {
   "name": "openui-kobo",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "OpenUI on a Kobo e-ink tablet: a pure-Lua OpenUI renderer for KOReader, and the bridge that lets Claude draw pages you answer with the pen (MCP server).",
   "license": "MIT",
   "repository": "github:hpaul/openui-lua",

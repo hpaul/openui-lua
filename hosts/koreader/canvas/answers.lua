@@ -25,13 +25,21 @@ paper app's bridge session (hosts/koreader/remote.lua), become cards.
   - A card that grew (a page or an edit that came) pushes the cards below
     it down, once, when the answer is whole (D5, eink.canvas.place
     push_down).
+  - A wide answer: the bridge's Claude may ask for its answer card's width
+    (an openui-layout block, bridge/src/ask.ts), which comes as
+    X-OpenUI-Layout like an agent's. The card takes that width (S.sizing,
+    cut to FULL) in a region beside the writing as wide as it, else at the
+    free place nearest the writing (in the view when there is room); a
+    spinner's held place (made for FIT_MAX) is not used then.
   - Rethink in place: an underlined ask about writing that already has an
     answer card (replaceOf: the newest of Claude's answer cards linked to it;
     none for Claude's own card, where writing is the next turn) names that
     card ("replace", koreader.asker); the bridge has Claude write the whole
     answer again as an edit of it, so the new answer streams into the same
     card (its root re-declared: the old parts go) and no card is added. Its
-    spinner shows in that card.
+    spinner shows in that card. An edit with a width (X-OpenUI-Layout)
+    resizes that card first (resize), and the card moves off any card it
+    would then cover; without one the card keeps its size.
   - While an ask waits, a spinner (eink.canvas.spinner, drawn by the app's
     spinStart) shows where its answer card will go (placeNew, as for the
     page that comes), from the ask until the first page or edit starts;
@@ -299,24 +307,50 @@ end
 
 -- Pages ------------------------------------------------------------------------------------
 
+--- The sizing of an answer page's width hint (`where` from its head:
+--- X-OpenUI-Layout, the bridge's Claude's openui-layout block): S.sizing
+--- with its fixed width w (cut to FULL), or nil when it gives no width.
+function Answers:widthHint(where)
+  if type(where) ~= "table" or type(where.layout) ~= "table" then return nil end
+  local size = S.sizing(where.layout, C.view(self.host.cam).w)
+  return size.w and size or nil
+end
+
+--- The region beside card `from` for an answer `w` layout px wide (a width
+--- hint): the first of eink.canvas.place regions (in view first, then the
+--- largest) that is that wide, or nil.
+function Answers:wideRegion(from, w, bl, view)
+  local ok, regions = pcall(P.regions, self:scene(), from, view, { max_w = w, bleed = bl })
+  if not ok then return nil end
+  for _, r in ipairs(regions) do
+    if (r.width_px or 0) >= w then return r end
+  end
+  return nil
+end
+
 --- Where a new card for page `id` goes, and its sizing. An answer goes into
 --- the region beside the card that was asked about (D20: its top left on
 --- the screen, its width the free space between cards up to FIT_MAX, not
 --- cut at the screen's edge); another page to a free place in the view.
-function Answers:placeNew(id, kind)
+--- `hint` (optional, Answers:widthHint): an answer of that fixed width goes
+--- into a region beside the card as wide as it, else to the free place
+--- nearest that card.
+function Answers:placeNew(id, kind, hint)
   local host = self.host
   local scene = self:scene()
   local view = C.view(host.cam)
   local from = host.answer_of[id] or (kind == "answer" and host.asked) or nil
   if from and not S.get(scene, from) then from = nil end
-  local size = { min_w = S.FIT_MIN, max_w = S.FIT_MAX }
+  local wide = hint and hint.w
+  local size = wide and hint or { min_w = S.FIT_MIN, max_w = S.FIT_MAX }
   local h0 = 2 * P.LINE_H
-  local bl = bleed.card(S.FIT_MAX, h0)
+  local bl = bleed.card(wide or S.FIT_MAX, h0)
   if from then
-    local r = host.live:region(from)
+    local r
+    if wide then r = self:wideRegion(from, wide, bl, view) else r = host.live:region(from) end
     if r and r.inview then
-      size.max_w = max(S.FIT_MIN, min(S.FIT_MAX, floor(r.width_px or S.FIT_MAX)))
-      local x, y, how = P.resolve(scene, r, { w = size.max_w, h = h0, bleed = bl })
+      if not wide then size.max_w = max(S.FIT_MIN, min(S.FIT_MAX, floor(r.width_px or S.FIT_MAX))) end
+      local x, y, how = P.resolve(scene, r, { w = wide or size.max_w, h = h0, bleed = bl })
       return { x = x, y = y, size = size, from = from, how = how .. " " .. tostring(r.id) .. " " .. tostring(r.side) }
     end
     -- No region beside it starts on the screen (the user panned away from
@@ -324,23 +358,24 @@ function Answers:placeNew(id, kind)
     -- automatic pan on e-ink, plan §6.2; never narrower to fit the view,
     -- D20), else the region out of view, else the free place nearest it.
     local fc = S.get(scene, from)
-    local pw, ph = S.FIT_MAX + bl.l + bl.r, h0 + bl.t + bl.b
+    local pw, ph = (wide or S.FIT_MAX) + bl.l + bl.r, h0 + bl.t + bl.b
     local fx, fy, fhow = P.free(scene, pw, ph, fc.pb.x + fc.pb.w / 2, fc.pb.y + fc.pb.h / 2, { view = view })
     local inside = G.inside({ x = fx, y = fy, w = pw, h = ph }, view)
     if inside or not r then
       return { x = fx + bl.l, y = fy + bl.t, size = size, from = from,
         how = fhow .. (inside and " in view, near it" or " near it, out of view") }
     end
-    size.max_w = max(S.FIT_MIN, min(S.FIT_MAX, floor(r.width_px or S.FIT_MAX)))
-    local x, y, how = P.resolve(scene, r, { w = size.max_w, h = h0, bleed = bl })
+    if not wide then size.max_w = max(S.FIT_MIN, min(S.FIT_MAX, floor(r.width_px or S.FIT_MAX))) end
+    local x, y, how = P.resolve(scene, r, { w = wide or size.max_w, h = h0, bleed = bl })
     return { x = x, y = y, size = size, from = from, how = how .. " " .. tostring(r.id) .. " " .. tostring(r.side) .. " (out of view)" }
   end
-  local x, y, how = P.place(scene, nil, { w = size.max_w, h = h0, bleed = bl }, view)
+  local x, y, how = P.place(scene, nil, { w = wide or size.max_w, h = h0, bleed = bl }, view)
   return { x = x, y = y, size = size, how = how }
 end
 
 --- A page from the bridge (remote.lua, A.deliverPage). `where`: the place
---- and layout an agent asked for (koreader.canvas.tools placeOf).
+--- and layout an agent asked for (koreader.canvas.tools placeOf); for an
+--- answer, only its width counts (placeNew with Answers:widthHint).
 function Answers:deliverPage(id, kind, piece, done, where)
   local host = self.host
   local scene = self:scene()
@@ -358,11 +393,19 @@ function Answers:deliverPage(id, kind, piece, done, where)
       c.page.text, c.page.done = "", false
       host.live:close(id)
     else
-      local spot = self:heldPlace(id, kind) or (where and host.tools and host.tools:placeOf(where))
-        or self:placeNew(id, kind)
+      local hint = kind == "answer" and self:widthHint(where) or nil
+      local spot
+      if hint then
+        -- The spinner's place was held for a card FIT_MAX wide at most.
+        self.held = nil
+        spot = self:placeNew(id, kind, hint)
+      else
+        spot = self:heldPlace(id, kind) or (where and host.tools and host.tools:placeOf(where))
+          or self:placeNew(id, kind)
+      end
       local why
       c, why = host.store:addCard{ id = id, kind = "claude", answer = kind == "answer", x = spot.x, y = spot.y,
-        w = spot.size.max_w, h = 2 * P.LINE_H, size = spot.size, from = spot.from }
+        w = spot.size.w or spot.size.max_w, h = 2 * P.LINE_H, size = spot.size, from = spot.from }
       if not c then
         host:warn("page", id, "cannot go on the canvas:", why)
         return
@@ -432,6 +475,7 @@ function Answers:deliverEdit(e, piece, done)
     host:spinStop()
     self.held = nil
     if s then
+      if e.layout then self:resize(c, e.layout) end
       self:growing(e.target)
       c.page.answered = true
       s:beginLive(e)
@@ -445,6 +489,28 @@ function Answers:deliverEdit(e, piece, done)
   else -- cut: it comes again whole
     if s and s.live and s.live.e == e then s:endLive(true) end
   end
+end
+
+--- Rethink in place with a width (an edit's X-OpenUI-Layout, `layout`):
+--- Claude's answer card c takes that width (S.sizing, cut to FULL) before
+--- the new answer streams in, then it and its own answers move off any
+--- card they now cover (P.put_down, as a drop). Any other card, or a
+--- layout without a width, is left as it is.
+function Answers:resize(c, layout)
+  local host = self.host
+  if not (c.page.answer and c.page.kind == "claude") then return end
+  local size = S.sizing(layout, C.view(host.cam).w)
+  if not size.w then return end
+  local scene = self:scene()
+  local before = G.copy(c.pb)
+  c.size = size
+  S.resize(scene, c.id, size.w, c.h)
+  local ids = { c.id }
+  for _, k in ipairs(S.linked(scene, c.id)) do ids[#ids + 1] = k end
+  local _, _, how = P.put_down(scene, ids, 0, 0, { view = C.view(host.cam) })
+  host:cardsMoved(ids)
+  host:log(string.format("card %s resized to %d px for its rethink (%s), at %d,%d", c.id, size.w, how, c.x, c.y))
+  host:redraw(G.union(before, c.pb), "ui")
 end
 
 --- An edit, whole: merged into its card (openui.merge, doc.apply_edit

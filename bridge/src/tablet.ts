@@ -70,6 +70,9 @@ import type {
   RemovedPart,
 } from "./kobo.ts";
 import {
+  CARD_FIT_MAX_W,
+  CARD_FULL,
+  LAYOUT_FENCE,
   MARK_KINDS,
   NOTE_MAX_CHARS,
   REQUEST_WAIT_S,
@@ -80,6 +83,7 @@ import {
   type CardPlace,
   type MarkReport,
   type RequestOutcome,
+  WIDE_CONTENT,
 } from "./marks.ts";
 import { splitChars } from "./reply.ts";
 import { isRecord, type Turn } from "./turns.ts";
@@ -175,6 +179,8 @@ export interface PageEdit {
   answer: boolean;
   /** True while the patch still grows (Claude writes it); listeners get each piece as it comes. */
   live?: boolean;
+  /** On a canvas: the card's new size hints (X-OpenUI-Layout), for a rethink that asked for a wide card. */
+  layout?: CardLayout;
 }
 
 /** What the tablet answered about an edit. */
@@ -817,9 +823,10 @@ export class Tablet {
    * `answer`: written by the bridge's Claude; a blank page it edits becomes its answer page (presses there go
    * to it). `live`: see openEdit. Logs one "edit" line.
    */
-  queueEdit(rec: PageRecord, text: string, by: string, answer: boolean, live = false): PageEdit {
+  queueEdit(rec: PageRecord, text: string, by: string, answer: boolean, live = false, layout?: CardLayout): PageEdit {
     const e: PageEdit = { id: this.nextId("e"), page: rec.id, text, by, at: new Date(), answer };
     if (live) e.live = true;
+    if (layout !== undefined) e.layout = layout;
     (rec.pending ??= []).push(e);
     if (answer && rec.kind === "blank" && rec.answers === undefined) rec.answers = rec.id;
     this.started.set(e.id, deferred<void>());
@@ -836,8 +843,8 @@ export class Tablet {
    * piece as it comes, without pacing, then the end. The tablet confirms it with its next listen once whole.
    * `replaced` runs if a newer page comes before end() (the edit then ends with what it has).
    */
-  openEdit(rec: PageRecord, text: string, by: string, answer = true, replaced?: (why: string) => void): LiveEdit {
-    const edit = this.queueEdit(rec, text, by, answer, true);
+  openEdit(rec: PageRecord, text: string, by: string, answer = true, replaced?: (why: string) => void, layout?: CardLayout): LiveEdit {
+    const edit = this.queueEdit(rec, text, by, answer, true, layout);
     if (replaced) this.onReplaced.set(edit.id, replaced);
     return {
       edit,
@@ -1112,8 +1119,8 @@ export class Tablet {
    * Starts a page whose text comes while it streams (Claude writing an answer): each piece goes to the
    * listening tablets as it comes, without pacing. `replaced` runs if a newer page comes before end().
    */
-  openPage(by: string, replaced?: (why: string) => void, answer?: AnswerOf): LivePage {
-    const page = this.setPage("", by, true, answer);
+  openPage(by: string, replaced?: (why: string) => void, answer?: AnswerOf, where?: { layout?: CardLayout }): LivePage {
+    const page = this.setPage("", by, true, answer, where);
     const rec = this.record(page.id);
     if (replaced) this.onReplaced.set(page.id, replaced);
     return {
@@ -1349,6 +1356,7 @@ export class Tablet {
     if (edit) {
       h["X-OpenUI-Edit"] = edit.page;
       h["X-OpenUI-Kind"] = edit.answer ? "answer" : "agent";
+      if (edit.layout !== undefined) h["X-OpenUI-Layout"] = JSON.stringify(edit.layout);
     }
     if (op) {
       h["X-OpenUI-Op"] = op.op;
@@ -1539,9 +1547,21 @@ export function canvasLines(space: AskSpace | undefined): string[] {
     "This page is a card on the user's canvas; their writing is in the image.",
     "Answer with a whole new page (plain OpenUI Lang, no openui-edit fence): the tablet places it as a new card beside " +
       `their writing.${room}`,
+    wideLine(),
     "Write an openui-edit only to change this card itself (fill in or fix its own parts).",
     "Refer to the user's words briefly when it helps; never restate their question.",
   ];
+}
+
+/**
+ * How the bridge's Claude asks for a wide answer card on a canvas: a layout block at the start of its answer (marks.ts
+ * layoutHead), for the same wide content as an agent's layout.width (mcp.ts WIDE_CARDS).
+ */
+export function wideLine(): string {
+  return (
+    `Start with ${LAYOUT_FENCE} {"width": "${CARD_FULL}"}\`\`\` only for wide content: ${WIDE_CONTENT}. The card is then ` +
+    `as wide as the screen; without it, it fits its content, up to ${CARD_FIT_MAX_W} px wide.`
+  );
 }
 
 /**
@@ -1648,6 +1668,7 @@ export function askNote(r: KoboAsk, rec?: PageRecord, marks = false, requests?: 
       ? [
           ...(r.canvas ? ["This page is a card on the user's canvas; their writing is in the image."] : []),
           ...replaceLines(replacing, `write the whole answer again as one openui-edit block of page ${replacing}`),
+          ...(r.canvas ? [wideLine()] : []),
           "Refer to the user's words briefly when it helps; never restate their question.",
         ]
       : r.canvas
@@ -1670,6 +1691,7 @@ export function pressNote(r: KoboAsk, a: AskAction, rec?: PageRecord, requests?:
     lines.push(
       "This page is a card on the user's canvas: answer with a whole new page (plain OpenUI Lang, no openui-edit " +
         "fence), which the tablet places as a new card beside it.",
+      wideLine(),
     );
   }
   if (requests) lines.push(...requestLines(requests));

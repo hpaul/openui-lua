@@ -35,6 +35,7 @@ local openui = require("openui")
 local json, js = openui.json, openui.js
 local S = require("eink.canvas.scene")
 local G = require("eink.canvas.geom")
+local C = require("eink.canvas.camera")
 local doc = require("koreader.doc")
 local kpen = require("koreader.pen")
 local card = require("koreader.canvas.card")
@@ -404,6 +405,34 @@ do -- an agent's new card: place and layout
   listen.on_page("ab-p3", "agent", nil, {})
   ok("no place: the app's own placing", S.get(host.store.scene, "ab-p3") ~= nil)
   ok("bad place JSON is ignored", require("koreader.remote").where({ ["x-openui-place"] = "{bad" }) == nil)
+end
+
+do -- a wide card: a width hint past FIT_MAX, up to FULL (the screen width less two margins)
+  local host, listen = make_host()
+  ink_card(host, "ink-w", 40, 200)
+  local full = S.full_w(C.view(host.cam).w)
+  local text = 'root = Card([t])\nt = TextContent("A wide table goes here.")\n'
+  local function wide(id, layout, place)
+    listen.on_page(id, "agent", nil, { ["x-openui-layout"] = layout, ["x-openui-place"] = place })
+    listen.on_chunk(text, id)
+    listen.on_page_done(id)
+    return S.get(host.store.scene, id)
+  end
+  ok("FULL on the test screen is 1168", full == 1168, full)
+  local a = wide("ab-w1", '{"width":1100}')
+  ok("width 1100: the card is 1100 wide", a and a.size.w == 1100 and a.w == 1100, a and (a.size.w .. " " .. a.w))
+  ok("width 1100: placed clear of the writing", a and not G.overlaps(a.pb, S.get(host.store.scene, "ink-w").pb, 0),
+    a and (a.x .. "," .. a.y))
+  local b = wide("ab-w2", '{"width":5000}')
+  ok("width 5000: clamped to FULL", b and b.size.w == full and b.w == full, b and b.w)
+  local c = wide("ab-w3", '{"width":"full"}')
+  ok("width full: FULL wide", c and c.size.w == full and c.w == full, c and c.w)
+  local view = C.view(host.cam)
+  ok("width full: placed clear of the other cards", c and not G.overlaps(c.pb, a.pb, 0) and not G.overlaps(c.pb, b.pb, 0),
+    c and (c.x .. "," .. c.y))
+  ok("width full: it fits across the screen", c and c.x >= view.x and c.x + c.w <= view.x + view.w, c and c.x)
+  local d = wide("ab-w4", nil, '{"x":0,"y":6000}')
+  ok("no width hint: content-sized, at most FIT_MAX", d and d.size.w == nil and d.w <= S.FIT_MAX, d and d.w)
 end
 
 T.done()

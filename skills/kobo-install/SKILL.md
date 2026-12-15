@@ -74,7 +74,7 @@ Firmware updates do not remove NickelMenu (KOReader wiki), but an update may cha
 Reconnect the Kobo with USB. The Mac and the Kobo must be on the same Wi-Fi network later, and the plugin needs this Mac's address now. Ask, then run:
 
 ```sh
-npx -y github:hpaul/openui-lua install
+npx -y openui-kobo install
 ```
 
 The default mount point is `/Volumes/KOBOeReader`. For another mount point, put it after `install`. The command copies the plugin into `.adds/koreader/plugins/openui.koplugin` and the handwriting fonts into `.adds/koreader/fonts/openui`, and writes `bridge-url.txt` with this Mac's address and port 8787. It prints that address. It replaces both folders on every run, so it is also the update command.
@@ -101,7 +101,7 @@ The bridge needs Node.js 24 or newer (`node --version`).
 Claude Code. Ask, then run:
 
 ```sh
-claude mcp add --scope user openui-tablet -- npx -y github:hpaul/openui-lua
+claude mcp add --scope user openui-tablet -- npx -y openui-kobo
 ```
 
 A server added in a running session may need `/mcp` to reconnect, or a restart of Claude Code.
@@ -113,7 +113,7 @@ Claude Desktop. Open Settings > Developer > Edit Config (the file is `~/Library/
   "mcpServers": {
     "openui-tablet": {
       "command": "npx",
-      "args": ["-y", "github:hpaul/openui-lua"]
+      "args": ["-y", "openui-kobo"]
     }
   }
 }
@@ -121,7 +121,7 @@ Claude Desktop. Open Settings > Developer > Edit Config (the file is `~/Library/
 
 If the server does not show up, look at `~/Library/Logs/Claude/mcp-server-openui-tablet.log`. If it says `spawn npx ENOENT`, Desktop could not find `npx`. Then use the full path from `which npx` as `command`.
 
-The first start is slow, because npx fetches the package from GitHub and builds it.
+The first start takes a few seconds, because npx downloads the package from npm.
 
 Answers to the user's handwriting come from the bridge's own Claude. It uses the Claude Code login on the Mac when the `claude` command is found, or `ANTHROPIC_API_KEY`. The key goes in the environment, or in one line `ANTHROPIC_API_KEY=...` in `~/.openui-lua/bridge.env`. Tell the user to create that file themselves. Do not ask them to paste a key to you.
 
@@ -134,7 +134,7 @@ Without this, each update needs the USB cable. With it, `install --ssh` updates 
 1. On the Mac: `ssh-keygen -t ed25519 -f ~/.ssh/kobo_ed25519 -N ""`. This is the key file the install command looks for (`KOBO_SSH_KEY` changes it).
 2. Over USB, put the public key (`~/.ssh/kobo_ed25519.pub`) as one line in `.adds/koreader/settings/SSH/authorized_keys` on the Kobo. The file has no extension, and it must be a file, not a folder. Ask before you write it.
 3. On the Kobo, in KOReader: Tools > More tools > SSH server (on KOReader v2026.07.1), and tick "SSH server". A message shows the Kobo's address. The default port in KOReader is 2222, which is also the install command's default (`KOBO_SSH_PORT` changes it). Leave "Login without password" off.
-4. Update: `npx -y github:hpaul/openui-lua install --ssh <Kobo address>`.
+4. Update: `npx -y openui-kobo install --ssh <Kobo address>`.
 
 On some KOReader versions the menu path may differ a little. If the entry is not under More tools, look under Tools > Network (the KOReader wiki names that path).
 

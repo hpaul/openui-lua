@@ -4,10 +4,10 @@ A pure-Lua implementation of [OpenUI Lang](https://www.openui.com), the declarat
 
 ## Try it on a Kobo
 
-Not published to npm yet, so the commands start from GitHub. Give Claude Code this prompt:
+Give Claude Code this prompt:
 
 ```text
-Set up openui-lua on my Kobo: run `npx -y github:hpaul/openui-lua guide` and follow it step by step with me.
+Set up openui-lua on my Kobo: run `npx -y openui-kobo guide` and follow it step by step with me.
 ```
 
 The guide asks you before each download and before it writes anything to the Kobo. It never asks for your passwords and never updates the Kobo's firmware.
@@ -23,14 +23,16 @@ You need:
 
 | Command | What it does |
 | --- | --- |
-| `npx -y github:hpaul/openui-lua guide` | Prints the install guide. |
-| `npx -y github:hpaul/openui-lua install [mount] [--ssh HOST] [--bridge-url URL]` | Copies the plugin onto a Kobo that already runs KOReader. Default mount: `/Volumes/KOBOeReader`. `--ssh HOST` installs over Wi-Fi through KOReader's SSH server. |
-| `npx -y github:hpaul/openui-lua` | The MCP server, over stdio. An MCP client starts it. |
+| `npx -y openui-kobo guide` | Prints the install guide. |
+| `npx -y openui-kobo install [mount] [--ssh HOST] [--bridge-url URL]` | Copies the plugin onto a Kobo that already runs KOReader. Default mount: `/Volumes/KOBOeReader`. `--ssh HOST` installs over Wi-Fi through KOReader's SSH server. |
+| `npx -y openui-kobo` | The MCP server, over stdio. An MCP client starts it. |
+
+To run the latest code from GitHub instead of the npm release, use `npx -y github:hpaul/openui-lua` in place of `npx -y openui-kobo`.
 
 To let Claude draw on the tablet, add the MCP server. In Claude Code:
 
 ```sh
-claude mcp add --scope user openui-tablet -- npx -y github:hpaul/openui-lua
+claude mcp add --scope user openui-tablet -- npx -y openui-kobo
 ```
 
 In Claude Desktop, add this to `~/Library/Application Support/Claude/claude_desktop_config.json`, then quit and reopen the app:
@@ -40,7 +42,7 @@ In Claude Desktop, add this to `~/Library/Application Support/Claude/claude_desk
   "mcpServers": {
     "openui-tablet": {
       "command": "npx",
-      "args": ["-y", "github:hpaul/openui-lua"]
+      "args": ["-y", "openui-kobo"]
     }
   }
 }

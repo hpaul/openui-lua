@@ -103,7 +103,7 @@ turn model=claude-opus-5-5 in=21 cache_read=11000 cache_write=0 out=345 stop=end
 
 ## Stdio mode
 
-`openui-kobo` with no arguments is what an MCP client starts (`claude mcp add --scope user openui-tablet -- npx -y openui-kobo`, or `npx -y github:hpaul/openui-lua` before the package is published). `src/stdio.ts`:
+`openui-kobo` with no arguments is what an MCP client starts (`claude mcp add --scope user openui-tablet -- npx -y openui-kobo`; `npx -y github:hpaul/openui-lua` runs the latest code from GitHub). `src/stdio.ts`:
 
 1. It tries to bind the bridge's port (`BRIDGE_PORT`, default 8787). Bound: this copy is the owner and runs the whole bridge in its process, the Kobo routes and its own Claude included.
 2. The port is taken: it asks `GET /bridge`. A live bridge answers `{"name": "openui-kobo", "version", "pid"}`, and this copy forwards to it. Anything else: it writes `port 8787 is used by another program; set BRIDGE_PORT to another port` to stderr and exits 1.
